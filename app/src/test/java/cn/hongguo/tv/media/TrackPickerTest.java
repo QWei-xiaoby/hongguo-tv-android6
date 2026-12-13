@@ -48,4 +48,30 @@ public class TrackPickerTest {
                 new Object[]{"h264", "480p", 854, 480, 1024L});
         assertEquals("720p", TrackPicker.select(list, 720, AVC_ONLY, FACTORY).definition);
     }
+
+    @Test public void explicitSizeRejectionCannotBeOverriddenByMimePresence() {
+        assertFalse(TrackPicker.acceptsDecoderSizes(java.util.Arrays.asList(false, false)));
+        assertTrue(TrackPicker.acceptsDecoderSizes(java.util.Arrays.asList(false, true)));
+    }
+
+    @Test public void unknownVendorSizesRemainUsableButMissingMimeDoesNot() {
+        assertTrue(TrackPicker.acceptsDecoderSizes(java.util.Collections.singletonList(null)));
+        assertFalse(TrackPicker.acceptsDecoderSizes(java.util.Collections.emptyList()));
+    }
+
+    @Test public void selectsLowerDefinitionWhenEveryDecoderRejectsHigherDimensions() throws Exception {
+        JSONArray list = tracks(
+                new Object[]{"h264", "1080p", 1920, 1080, 4096L},
+                new Object[]{"h264", "720p", 1280, 720, 2048L});
+        TrackPicker.Caps device = (codec, width, height) -> TrackPicker.acceptsDecoderSizes(
+                java.util.Collections.singletonList(width <= 1280 && height <= 720));
+        assertEquals("720p", TrackPicker.select(list, 1080, device, FACTORY).definition);
+    }
+
+    @Test public void noCompatibleDimensionsReturnNoTrackInsteadOfAnUndecodableFile() throws Exception {
+        JSONArray list = tracks(new Object[]{"h264", "1080p", 1920, 1080, 4096L});
+        TrackPicker.Caps device = (codec, width, height) -> TrackPicker.acceptsDecoderSizes(
+                java.util.Collections.singletonList(false));
+        assertNull(TrackPicker.select(list, 1080, device, FACTORY));
+    }
 }

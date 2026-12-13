@@ -27,7 +27,6 @@ public final class CatalogRepository {
         }catch(Exception ignored){ }return out;
     }
     public synchronized void save(int genre,String theme,String sort,List<Api.Series> items){
-        if(items.isEmpty())return;
         File dst=file(genre,theme,sort),part=new File(dst.getPath()+".part");
         try{
             JSONArray rows=new JSONArray();for(Api.Series s:items){JSONObject row=new JSONObject().put("series_id",s.seriesId).put("title",s.title).put("cover",s.cover).put("video_desc",s.intro).put("episode_cnt",s.episodeCount).put("category",s.category).put("premiere",s.premiere);rows.put(row);}

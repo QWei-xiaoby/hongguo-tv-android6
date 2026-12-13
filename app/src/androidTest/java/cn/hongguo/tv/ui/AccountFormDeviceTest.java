@@ -1,24 +1,24 @@
 package cn.hongguo.tv.ui;
 
-import android.app.Activity;
 import android.content.Intent;
 import android.test.InstrumentationTestCase;
 import android.view.View;
 import android.widget.ScrollView;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import cn.hongguo.tv.account.Account;
 
 /** Authentication UI transitions use the isolated QA identity, without sending an SMS. */
 public class AccountFormDeviceTest extends InstrumentationTestCase {
     private AccountActivity activity;
     @Override protected void setUp() throws Exception {
-        super.setUp();assertTrue(getInstrumentation().getTargetContext().getPackageName().endsWith(".qa"));
-        Account.clear(getInstrumentation().getTargetContext());
+        super.setUp();QaAccountFixture.requireAnonymous(getInstrumentation().getTargetContext());
     }
     @Override protected void tearDown() throws Exception {
-        if(activity!=null)getInstrumentation().runOnMainSync(()->activity.finish());
-        Account.clear(getInstrumentation().getTargetContext());super.tearDown();
+        try { QaAccountFixture.finish(getInstrumentation(), activity); }
+        finally {
+            try { QaAccountFixture.clearSynthetic(getInstrumentation().getTargetContext()); }
+            finally { super.tearDown(); }
+        }
     }
     private void open() { activity=(AccountActivity)getInstrumentation().startActivitySync(new Intent(getInstrumentation().getTargetContext(),AccountActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
     private Object field(String name)throws Exception{Field f=AccountActivity.class.getDeclaredField(name);f.setAccessible(true);return f.get(activity);}
@@ -28,13 +28,13 @@ public class AccountFormDeviceTest extends InstrumentationTestCase {
         open();invoke("showKeypad",new Class<?>[]{int.class},1);
         View keypad=(View)field("keypadHost");assertEquals(View.VISIBLE,keypad.getVisibility());
         // Local fixture exercises AccountActivity.refresh, the exact successful-login UI path.
-        Account.save(getInstrumentation().getTargetContext(),"qa-local-fixture", "", "test-account", "验收账号", "");
+        QaAccountFixture.saveSynthetic(getInstrumentation().getTargetContext());
         invoke("refresh",new Class<?>[0]);Thread.sleep(300);getInstrumentation().waitForIdleSync();
         assertEquals(View.GONE,keypad.getVisibility());assertEquals(View.GONE,((View)field("loginForm")).getVisibility());
         assertFalse((Boolean)field("keypadShown"));assertEquals(0,((ScrollView)field("pageSv")).getPaddingBottom());
         assertEquals("account-history",activity.getCurrentFocus().getTag());
         invoke("showKeypad",new Class<?>[]{int.class},0);Thread.sleep(200);assertEquals(View.GONE,keypad.getVisibility());
-        getInstrumentation().runOnMainSync(()->activity.finish());activity=null;open();Thread.sleep(200);
+        QaAccountFixture.finish(getInstrumentation(),activity);activity=null;open();Thread.sleep(200);
         assertEquals(View.GONE,((View)field("keypadHost")).getVisibility());assertEquals(View.GONE,((View)field("loginForm")).getVisibility());
     }
 

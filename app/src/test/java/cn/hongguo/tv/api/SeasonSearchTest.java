@@ -41,6 +41,7 @@ public class SeasonSearchTest {
         List<Api.Series> result = SeasonSearch.find("春风", query -> { requests.add(query); return calls.getAndIncrement() == 0 ? first : second; });
         assertEquals(2, calls.get()); assertEquals(2, result.size()); assertEquals("春风", result.get(0).title);
         assertEquals("false", requests.get(0).get("use_correct")); assertEquals("0", requests.get(0).get("offset"));
+        assertEquals("29", requests.get(0).get("tab_type"));
         assertEquals("9", requests.get(1).get("offset")); assertEquals("cursor-a", requests.get(1).get("passback")); assertEquals("search-a", requests.get(1).get("search_id"));
     }
     @Test public void missingOrNonadvancingPaginationIsFailure() throws Exception {
@@ -74,5 +75,72 @@ public class SeasonSearchTest {
         SeasonSearch.Source source = query -> { if (calls.incrementAndGet() == 1) throw new IOException("upstream response fixture"); return response; };
         try { SeasonSearch.find("春风", source); fail(); } catch (IOException error) { assertFalse(error.getMessage().contains("upstream")); }
         assertEquals(1, SeasonSearch.find("春风", source).size()); assertEquals(2, calls.get());
+    }
+
+    @Test public void readsDramaCandidatesRatherThanTheFirstComprehensiveTab() throws Exception {
+        JSONObject general = new JSONObject().put("tab_type", 11).put("data", new JSONArray().put(series("12345678", "无关推荐")));
+        JSONObject drama = new JSONObject().put("tab_type", "29").put("data", new JSONArray().put(series("23456789", "目标作品")));
+        JSONObject response = new JSONObject().put("code", 0).put("search_tabs", new JSONArray().put(general).put(drama));
+        List<Api.Series> result = SeasonSearch.find("合成", query -> response);
+        assertEquals(1, result.size());
+        assertEquals("23456789", result.get(0).seriesId);
+    }
+
+    @Test public void cursorCyclesCannotBeReportedAsACompleteSeasonSearch() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        try {
+            SeasonSearch.find("合成", query -> {
+                int call = calls.getAndIncrement();
+                try { return page(new JSONArray().put(series("12345678", "合成作品")), true, call % 2 == 0 ? "1" : "0", "", ""); }
+                catch (Exception error) { throw new IOException("fixture"); }
+            });
+            fail("Cyclic cursor returned a successful candidate list");
+        } catch (IOException expected) {
+            assertEquals("剧集季信息暂时不可用，请稍后重试", expected.getMessage());
+        }
+        assertEquals(2, calls.get());
+    }
+
+    @Test public void changingSearchIdAdvancesTheNativeCursor() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        List<Api.Series> result = SeasonSearch.find("合成", query -> {
+            int call = calls.getAndIncrement();
+            if (call == 1) assertEquals("search-next", query.get("search_id"));
+            try { return page(new JSONArray().put(series(call == 0 ? "12345678" : "23456789", "合成作品")),
+                    call == 0, call == 0 ? "0" : null, "", call == 0 ? "search-next" : ""); }
+            catch (Exception error) { throw new IOException("fixture"); }
+        });
+        assertEquals(2, result.size());
+        assertEquals(2, calls.get());
+    }
+
+    @Test public void failedLaterPageRemainsRetryableInsteadOfReturningPartialSuccess() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        try {
+            SeasonSearch.find("合成", query -> {
+                if (calls.incrementAndGet() > 1) throw new IOException("private upstream fixture");
+                try { return page(new JSONArray().put(series("12345678", "合成作品")), true, "9", "", ""); }
+                catch (Exception error) { throw new IOException("fixture"); }
+            });
+            fail("Partial season search was accepted");
+        } catch (IOException expected) {
+            assertEquals("剧集季信息暂时不可用，请稍后重试", expected.getMessage());
+        }
+        assertEquals(2, calls.get());
+    }
+
+    @Test public void restrictedSeasonSearchMakesOneAttemptAndRemainsRetryable() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        SeasonSearch.Source source = query -> {
+            try {
+                if (calls.incrementAndGet() == 1) return new JSONObject().put("code", 101144).put("message", "fixture-upstream-sensitive");
+                return page(new JSONArray().put(series("12345678", "合成作品")), false, null, null, null);
+            } catch (Exception error) { throw new IOException("fixed fixture"); }
+        };
+        try { SeasonSearch.find("合成", source); fail("Restricted season search was accepted"); }
+        catch (IOException expected) { assertEquals("剧集季信息暂时不可用，请稍后重试", expected.getMessage()); }
+        assertEquals(1, calls.get());
+        assertEquals(1, SeasonSearch.find("合成", source).size());
+        assertEquals(2, calls.get());
     }
 }

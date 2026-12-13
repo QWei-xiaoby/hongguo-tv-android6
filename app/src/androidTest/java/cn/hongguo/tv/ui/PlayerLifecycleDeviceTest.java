@@ -22,7 +22,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
-import cn.hongguo.tv.account.Account;
 import cn.hongguo.tv.api.Api;
 import cn.hongguo.tv.cache.HistoryStore;
 import cn.hongguo.tv.cache.WatchRecord;
@@ -37,8 +36,7 @@ public class PlayerLifecycleDeviceTest extends InstrumentationTestCase {
 
     @Override protected void setUp() throws Exception {
         super.setUp();
-        assertTrue(getInstrumentation().getTargetContext().getPackageName().endsWith(".qa"));
-        Account.clear(getInstrumentation().getTargetContext());
+        QaAccountFixture.requireAnonymous(getInstrumentation().getTargetContext());
         if (episodes == null) {
             Api api = new Api(getInstrumentation().getTargetContext());
             episodes = Api.parseEpisodes(api.episodes(SERIES), SERIES);

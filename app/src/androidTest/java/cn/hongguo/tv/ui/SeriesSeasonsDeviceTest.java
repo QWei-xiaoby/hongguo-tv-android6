@@ -2,6 +2,7 @@ package cn.hongguo.tv.ui;
 
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.os.Bundle;
 import android.test.InstrumentationTestCase;
 import android.view.KeyEvent;
 import android.view.View;
@@ -25,7 +26,7 @@ public class SeriesSeasonsDeviceTest extends InstrumentationTestCase {
     private void waitFor(String label,Supplier<Boolean> test,long timeout)throws Exception{long end=System.currentTimeMillis()+timeout;while(System.currentTimeMillis()<end){if(main(test))return;Thread.sleep(100);}fail(label);}
     private View tag(String value){return ((AlertDialog)field("dialog")).getWindow().getDecorView().findViewWithTag(value);}
     private boolean contains(View view,String text){if(view instanceof TextView&&((TextView)view).getText().toString().contains(text))return true;if(view instanceof ViewGroup){ViewGroup group=(ViewGroup)view;for(int i=0;i<group.getChildCount();i++)if(contains(group.getChildAt(i),text))return true;}return false;}
-    @Override protected void setUp()throws Exception{super.setUp();assertTrue(getInstrumentation().getTargetContext().getPackageName().endsWith(".qa"));cn.hongguo.tv.account.Account.clear(getInstrumentation().getTargetContext());}
+    @Override protected void setUp()throws Exception{super.setUp();QaAccountFixture.requireAnonymous(getInstrumentation().getTargetContext());}
     @Override protected void tearDown()throws Exception{main(()->{if(sheet!=null)((AlertDialog)field("dialog")).dismiss();if(activity!=null)activity.finish();return null;});super.tearDown();}
 
     public void testOfficialSeasonCountsAndRemoteDetailSelection()throws Exception{
@@ -40,7 +41,16 @@ public class SeriesSeasonsDeviceTest extends InstrumentationTestCase {
         assertTrue(main(()->tag("detail-season:"+FIRST).isSelected()));
         main(()->{View resume=tag("detail-resume");(resume==null?tag("detail-first"):resume).requestFocus();return null;});
         getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN);getInstrumentation().waitForIdleSync();
+        boolean refreshFocused="detail-seasons-retry".equals(main(()->((AlertDialog)field("dialog")).getCurrentFocus().getTag()));
+        if(refreshFocused){
+            assertTrue(main(()->tag("detail-seasons-retry").isEnabled()));
+            getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN);getInstrumentation().waitForIdleSync();
+        }
         assertEquals("detail-season:"+FIRST,main(()->((AlertDialog)field("dialog")).getCurrentFocus().getTag()));
+        Bundle evidence=new Bundle();evidence.putString("seasonStage","two-season-cards");
+        evidence.putBoolean("refreshRowTraversed",refreshFocused);evidence.putInt("verifiedSeasonCount",2);
+        evidence.putInt("firstSeasonEpisodes",79);evidence.putInt("secondSeasonEpisodes",111);
+        getInstrumentation().sendStatus(2,evidence);
         SeasonScreenshots.capture(getInstrumentation(),"seasons-details");
         getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT);getInstrumentation().waitForIdleSync();
         assertEquals("detail-season:"+SECOND,main(()->((AlertDialog)field("dialog")).getCurrentFocus().getTag()));
@@ -54,5 +64,8 @@ public class SeriesSeasonsDeviceTest extends InstrumentationTestCase {
         main(()->{tag("detail-season:"+FIRST).performClick();return null;});
         waitFor("反向选第一季未恢复详情",()->((Api.Series)field("series")).seriesId.equals(FIRST)&&tag("detail-first").isEnabled()&&((org.json.JSONArray)field("episodes")).length()==79,120000);
         assertTrue(main(()->tag("detail-season:"+FIRST).isSelected()));
+        Bundle selected=new Bundle();selected.putString("seasonStage","remote-selection-both-directions");
+        selected.putBoolean("detailSelectionSucceeded",true);selected.putBoolean("detailHistoryUnchanged",true);
+        getInstrumentation().sendStatus(2,selected);
     }
 }

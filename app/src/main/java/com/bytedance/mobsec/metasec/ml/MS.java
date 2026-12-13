@@ -17,7 +17,7 @@ public class MS extends ms.bd.c.a4.a {
     /** metasec 在初始化期用这个 op 要 files 目录下的 .msdata 路径。 */
     public static String sFilesDir = "";
 
-    /** op 16777218 要的证书字节，由 RequestSigner 从 assets 灌进来。 */
+    /** Optional op 16777218 input; never invent or substitute certificate bytes. */
     public static byte[] sCert;
 
     /** op 16777233 要的版本号字符串。 */
@@ -27,6 +27,25 @@ public class MS extends ms.bd.c.a4.a {
 
     /** HTTP manager handle reported by the SDK; required by the security call. */
     public static volatile long sHttpManager;
+
+    // Diagnostics are fixed booleans only. Never expose a callback argument,
+    // certificate bytes, native handle, request or installation identifier.
+    private static volatile boolean filesDirectoryRequested;
+    private static volatile boolean certificateRequested;
+    private static volatile boolean certificateProvided;
+    private static volatile boolean certificateMissingAtCallback;
+    private static volatile boolean httpManagerCallbackSeen;
+
+    public static java.util.Map<String, Boolean> environmentFlags() {
+        java.util.Map<String, Boolean> flags = new java.util.LinkedHashMap<>();
+        flags.put("filesDirectoryRequested", filesDirectoryRequested);
+        flags.put("certificatePresent", sCert != null && sCert.length > 0);
+        flags.put("certificateRequested", certificateRequested);
+        flags.put("certificateProvided", certificateProvided);
+        flags.put("certificateMissingAtCallback", certificateMissingAtCallback);
+        flags.put("httpManagerCallbackSeen", httpManagerCallbackSeen);
+        return flags;
+    }
 
     /**
      * metasec 的 native → Java 回调分发器。
@@ -38,11 +57,13 @@ public class MS extends ms.bd.c.a4.a {
         switch (op) {
             case 65539:
                 // files 目录下 metasec 自己的数据目录
+                filesDirectoryRequested = true;
                 return sFilesDir + "/.msdata";
             case 33554433:
                 // The SDK hands us the HTTP manager handle here. The desktop
                 // signer requires this exact value for the 50331649 security
                 // call; returning Boolean.TRUE silently broke playback.
+                httpManagerCallbackSeen = true;
                 if (a2 != 0L) sHttpManager = a2;
                 return Boolean.TRUE;
             case 33554434:
@@ -53,6 +74,9 @@ public class MS extends ms.bd.c.a4.a {
             case 16777233:
                 return sVersion;
             case 16777218:
+                certificateRequested = true;
+                if (sCert != null && sCert.length > 0) certificateProvided = true;
+                else certificateMissingAtCallback = true;
                 return sCert;
             case 268435470:
                 return 2L;

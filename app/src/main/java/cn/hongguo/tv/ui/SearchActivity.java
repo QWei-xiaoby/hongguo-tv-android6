@@ -1,7 +1,5 @@
 package cn.hongguo.tv.ui;
 
-import android.app.Activity;
-import android.content.Intent;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.text.InputType;
@@ -18,13 +16,14 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.util.ArrayList;
+import java.io.IOException;
 import java.util.List;
 
+import cn.hongguo.tv.account.DeviceIdentity;
 import cn.hongguo.tv.api.Api;
+import cn.hongguo.tv.api.SearchProtocol;
 import cn.hongguo.tv.cache.PlayProgress;
 
 /**
@@ -160,20 +159,31 @@ public class SearchActivity extends TvActivity {
         final int submittedFocus = focusRevision;
         new Thread(() -> {
             List<Api.Series> matches = null;
+            String failure = null;
+            String source = "";
             try {
-                JSONObject j = requestSearch(q);
-                if (j.optInt("code", -1) == 0) matches = parseSearch(j);
+                JSONObject response = requestSearch(q);
+                matches = parseSearch(response);
+                source = response.optString("_tv_search_source", "");
+            } catch (SearchProtocol.SearchException restricted) {
+                failure = restricted.getMessage();
+                Log.w(TAG, "搜索请求受限");
             } catch (Exception e) {
                 Log.w(TAG, "搜索请求失败");
             }
             List<Api.Series> returned = matches;
-            publishSearch(request, () -> renderResults(q, returned, submittedFocus));
+            String diagnostic = failure;
+            String returnedSource = source;
+            publishSearch(request, () -> renderResults(q, returned, submittedFocus, diagnostic, returnedSource));
         }, "search").start();
     }
 
-    private void renderResults(String query, List<Api.Series> matches, int submittedFocus) {
-        if (matches == null) {
-            setStatus("搜索暂时失败");
+    private void renderResults(String query, List<Api.Series> matches, int submittedFocus, String failure, String source) {
+        if (matches == null && failure == null && searchInitializationPaused()) {
+            setStatus("本机缺少兼容组件，设备初始化已暂停。请等待兼容版本并覆盖更新，保留应用数据。");
+            results.addView(TvUi.button(this, "返回", true, this::finish));
+        } else if (matches == null) {
+            setStatus(failure == null ? "搜索暂时失败" : failure);
             results.addView(TvUi.button(this, "重试搜索", true, () -> {
                 input.setText(query);
                 doSearch(query);
@@ -187,7 +197,10 @@ public class SearchActivity extends TvActivity {
                 if (keyboard != null) keyboard.showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
             }));
         } else {
-            setStatus("找到 " + matches.size() + " 部");
+            String origin = "official-web-suggestion".equals(source)
+                    ? " · 官网建议，最多展示 8 部，可细化关键词"
+                    : "official-web".equals(source) ? " · 官网结果，最多展示 10 部，可重新搜索" : "";
+            setStatus("找到 " + matches.size() + " 部" + origin);
             for (Api.Series series : matches) results.addView(row(series));
         }
         View first = results.getChildAt(0);
@@ -212,47 +225,16 @@ public class SearchActivity extends TvActivity {
         return api.search(query);
     }
 
-    /**
-     * 从 search/tab/v 的响应里抽剧集。
-     *
-     * 实测结构：search_tabs[] → data[] (cell) → video_data[] → {series_id, title}
-     * 剧集信息在 cell.video_data 里，不在 cell 顶层。
-     */
-    private List<Api.Series> parseSearch(JSONObject j) {
-        List<Api.Series> out = new ArrayList<>();
-        java.util.Set<String> seen = new java.util.HashSet<>();
-        JSONArray tabs = j.optJSONArray("search_tabs");
-        if (tabs == null) {
-            return out;
-        }
-        for (int i = 0; i < tabs.length(); i++) {
-            JSONObject tabObj = tabs.optJSONObject(i);
-            JSONArray data = tabObj == null ? null : tabObj.optJSONArray("data");
-            if (data == null) {
-                continue;
-            }
-            for (int k = 0; k < data.length(); k++) {
-                JSONObject cell = data.optJSONObject(k);
-                if (cell == null) {
-                    continue;
-                }
-                JSONArray vids = cell.optJSONArray("video_data");
-                if (vids != null) {
-                    for (int v = 0; v < vids.length(); v++) {
-                        add(out, seen, vids.optJSONObject(v));
-                    }
-                }
-                add(out, seen, cell);
-            }
-        }
-        return out;
+    protected boolean searchInitializationPaused() {
+        // An existing installation may still have a usable identity during migration.
+        return "PENDING_REGISTRAR_UNAVAILABLE".equals(DeviceIdentity.status());
     }
 
-    private void add(List<Api.Series> out, java.util.Set<String> seen, JSONObject o) {
-        Api.Series s = Api.Series.from(o);
-        if (s != null && seen.add(s.seriesId)) {
-            out.add(s);
-        }
+    /** Search and season discovery share the same drama-only response contract. */
+    private List<Api.Series> parseSearch(JSONObject response) throws IOException {
+        SearchProtocol.Page page = SearchProtocol.page(response);
+        if (!page.complete && page.items.isEmpty()) throw new IOException("搜索响应暂时不可用");
+        return page.items;
     }
 
     /** 结果行：封面 + 标题 + 进度。 */
@@ -299,25 +281,6 @@ public class SearchActivity extends TvActivity {
         return row;
     }
 
-    private void openSeries(Api.Series s) {
-        setStatus("加载《" + s.title + "》…");
-        new Thread(() -> {
-            try {
-                JSONObject j = api.episodes(s.seriesId);
-                JSONArray eps = Api.parseEpisodes(j, s.seriesId);
-                if (eps.length() == 0) {
-                    runOnUiThread(() -> setStatus("没有可播放的集"));
-                    return;
-                }
-                Intent i = PlayerActivity.intent(this, s.seriesId, s.title, eps.toString());
-                runOnUiThread(() -> startActivity(i));
-            } catch (Throwable e) {
-                Log.e(TAG, "取集失败", e);
-                runOnUiThread(() -> setStatus("取集失败：" + e.getMessage()));
-            }
-        }, "episodes").start();
-    }
-
     private void hideKeyboard() {
         try {
             android.view.inputmethod.InputMethodManager imm =
@@ -331,8 +294,7 @@ public class SearchActivity extends TvActivity {
     }
 
     private void setStatus(String s) {
-        Log.i(TAG, s);
-        runOnUiThread(() -> {if(!isDestroyed())status.setText(s);});
+        status.setText(s);
     }
 
     @Override protected void onDestroy(){generation++;super.onDestroy();}

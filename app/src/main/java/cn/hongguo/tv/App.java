@@ -23,5 +23,6 @@ public class App extends Application {
     public void onCreate() {
         super.onCreate();
         RequestSigner.bind(this);
+        cn.hongguo.tv.account.DeviceIdentity.begin(this);
     }
 }

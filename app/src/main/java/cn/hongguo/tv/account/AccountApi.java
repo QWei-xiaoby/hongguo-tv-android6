@@ -51,28 +51,13 @@ public final class AccountApi {
 
     private final Context context;
     private final RequestSigner signer;
-    private final String iid;
-    private final String cdid;
-    private final String deviceId;
-    private final String normalSessionId;
-    private final String coldStartSessionId;
-
     public AccountApi(Context context) {
         this.context = context.getApplicationContext();
         this.signer = new RequestSigner(this.context);
-        // DeviceIdentity.load() 的返回顺序是
-        //   [0]=device_id  [1]=iid  [2]=cdid  [3]=normal_session_id  [4]=cold_start_session_id
-        // 早先这里把前三个当成 (iid, cdid, deviceId) 读反了，导致护照请求体里
-        // 三个字段的值整体错位：
-        //   device_id=<cdid 的值>  iid=<device_id 的值>  cdid=<iid 的值>
-        // 服务端因此把每次请求都判为「异常客户端」，恒返回 error_code=7，
-        // 文案却伪装成「访问太频繁」—— 换号、重试、换签名方式全都无效。
-        String[] dev = DeviceIdentity.load(this.context);
-        this.deviceId = dev[0];
-        this.iid = dev[1];
-        this.cdid = dev[2];
-        this.normalSessionId = dev[3];
-        this.coldStartSessionId = dev[4];
+    }
+
+    private String[] requestIdentity() throws IOException {
+        return DeviceIdentity.awaitReady(context);
     }
 
     // --------------------------------------------------------------- 登录
@@ -279,6 +264,7 @@ public final class AccountApi {
         try {
             JSONObject history=contentPost("/reading/bookapi/read_history/update/v",ProgressContract.historyBody(r),a);guard(a);
             if(!ok(history))throw new IOException(errText(history));
+            if(!ProgressContract.historyUpdateAccepted(history))throw new IOException("观看历史尚未完全同步，已保留待同步记录");
             JSONObject resume=contentPost("/reading/bookapi/read_progress/upload/v",ProgressContract.resumeBody(r),a);guard(a);
             if(!ok(resume))throw new IOException(errText(resume));
             return true;
@@ -374,7 +360,8 @@ public final class AccountApi {
         PassportReply(JSONObject body, String cookies) { this.body = body; this.cookies = cookies; }
     }
 
-    private Map<String, String> passportForm() {
+    private Map<String, String> passportForm() throws IOException {
+        String[] device = requestIdentity();
         Map<String, String> f = new LinkedHashMap<>();
         // 这些是与真机逐项对齐后确认「必须带」的字段。
         // 护照侧对参数完整性敏感，缺字段的请求会被判为异常客户端。
@@ -388,11 +375,11 @@ public final class AccountApi {
         f.put("version_name", "7.3.9.32");
         f.put("update_version_code", "73932");
         f.put("manifest_version_code", "73932");
-        f.put("device_id", deviceId);
-        f.put("iid", iid);
-        f.put("cdid", cdid);
-        f.put("normal_session_id", normalSessionId);
-        f.put("cold_start_session_id", coldStartSessionId);
+        f.put("device_id", device[0]);
+        f.put("iid", device[1]);
+        f.put("cdid", device[2]);
+        f.put("normal_session_id", device[3]);
+        f.put("cold_start_session_id", device[4]);
         f.put("device_brand", "HONOR");
         f.put("device_type", "PGT-AN10");
         f.put("resolution", "1080*1920");
@@ -434,6 +421,7 @@ public final class AccountApi {
         f.put("normal_session_cnt_in_life", "1");
         f.put("cold_start_session_cnt_in_day", "1");
         f.put("cold_start_session_cnt_in_life", "1");
+        f.putAll(DeviceRegistration.profile(context));
         return f;
     }
 
@@ -466,7 +454,7 @@ public final class AccountApi {
         }
         String url = PASSPORT_HOST + path + "?aid=8662&device_platform=android";
         Map<String, String> h = new LinkedHashMap<>();
-        h.put("user-agent", PASSPORT_UA);
+        h.put("user-agent", DeviceRegistration.userAgent(context));
         h.put("content-type", "application/x-www-form-urlencoded");
         h.put("lc", "101");
         h.put("x-vc-bdturing-sdk-version", "4.0.3.cn");
@@ -500,7 +488,8 @@ public final class AccountApi {
         // 值互相错位（见构造函数注释）。修好后本机 so 完全能通过护照校验
         // （实测 2026-11-04 真机：send_code 返回 200 + mobile_ticket）。
         // 远程路径已移除 —— TV 端必须独立可用。
-        h.putAll(signer.sign(url, h, sb.toString().getBytes("UTF-8")));
+        h.putAll(signer.sign(url, h, sb.toString().getBytes("UTF-8"),
+                new String[]{form.get("device_id"), form.get("iid"), form.get("cdid")}));
         // 护照请求不带这几个（真机没有）。签名器会补上，必须在签名后删。
         //
         // 注意 X-Neptune / X-Soter：桌面端因为「真机抓包里没有」而删掉，
@@ -587,7 +576,7 @@ public final class AccountApi {
 
     private Map<String, String> contentHeaders(Account a) {
         Map<String, String> h = new LinkedHashMap<>();
-        h.put("user-agent", PASSPORT_UA);
+        h.put("user-agent", DeviceRegistration.userAgent(context));
         h.put("accept", "application/json");
         h.put("Accept-Encoding", "identity");
         if (a != null && a.loggedIn()) {
@@ -601,20 +590,13 @@ public final class AccountApi {
         return h;
     }
 
-    private String contentUrl(String path, Map<String, String> extra) {
-        Map<String, String> q = new LinkedHashMap<>();
-        q.put("aid", "8662");
-        q.put("app_name", "novelread");
-        q.put("version_code", "74332");
-        q.put("version_name", "7.4.3.32");
-        q.put("channel", "vivo_8662_64");
-        q.put("device_platform", "android");
-        q.put("device_type", "PGT-AN10");
-        q.put("os_version", "12");
-        q.put("update_version_code", "74332");
-        q.put("iid", iid);
-        q.put("device_id", deviceId);
-        q.put("cdid", cdid);
+    private String contentUrl(String path, Map<String, String> extra) throws IOException {
+        String[] device = requestIdentity();
+        Map<String, String> q = new LinkedHashMap<>(DeviceRegistration.profile(context));
+        q.remove("manifest_version_code");
+        q.put("device_id", device[0]);
+        q.put("iid", device[1]);
+        q.put("cdid", device[2]);
         if (extra != null) {
             q.putAll(extra);
         }

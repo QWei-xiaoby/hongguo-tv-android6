@@ -1,7 +1,6 @@
 package cn.hongguo.tv.api;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -14,7 +13,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-import cn.hongguo.tv.net.Http;
 import cn.hongguo.tv.net.Http;
 import cn.hongguo.tv.sign.RequestSigner;
 
@@ -32,84 +30,80 @@ public final class Api {
 
     private static final String TAG = "HgApi";
     private static final String HOST = "https://api5-normal-sinfonlinea.fqnovel.com";
-    private static final String PREFS = "hg_device";
-    private static final String K_IID = "iid";
-    private static final String K_CDID = "cdid";
-
-    /** 兜底身份：随包的已注册设备（来自桌面端 device-bundled.json）。 */
-    private static final String DEV_IID = "1483706410472489";
-    private static final String DEV_CDID = "e6225c85-a5d9-420c-8a4f-44ae89f87f3e";
-    private static final String DEV_DEVICE_ID = "1483706410468393";
-
-    /** 设备身份配置文件（assets 内 JSON，可随 APK 更新替换而不改代码）。 */
-    private static final String ASSET_DEVICE = "device.json";
-
-    /** 与 PC 端一致的 UA：服务端会校验 UA 里的机型与 device_type 自洽。 */
-    private static final String UA =
-            "com.phoenix.read/73932 (Linux; U; Android 12; zh_CN_#Hans; PGT-AN10; "
-                    + "Build/V417IR;tt-ok/3.12.13.20)";
-
     private final RequestSigner signer;
     private final Http.Signer signerAdapter;
-    private final String iid;
-    private final String cdid;
-    private final String deviceId;
     private final Context context;
+    private final cn.hongguo.tv.account.DeviceIdentityMigration.Identity candidateIdentity;
+    private static volatile String identityValidationStage = "NOT_STARTED";
+    private static volatile int identityValidationBusinessCode = -1;
+
+    /** Fixed diagnostics only; never exposes the candidate or response. */
+    public static String identityValidationStage() { return identityValidationStage; }
+    public static int identityValidationBusinessCode() { return identityValidationBusinessCode; }
 
     public Api(Context context) {
-        this.context = context.getApplicationContext();
-        this.signer = new RequestSigner(context);
-        this.signerAdapter = this::signInto;
-        SharedPreferences sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String iid = sp.getString(K_IID, null);
-        String cdid = sp.getString(K_CDID, null);
-        if (iid == null || cdid == null) {
-            // 设备身份必须用「已在服务端注册过」的那一组。
-            //
-            // 实测（MuMu / 2026-11-03）：随机 16 位 iid 会让 search 恒返回
-            // 100103 PARAM_INVALID，同时 video_model 即使带
-            // need_all_video_definition=1 也只回单档 360p（video_list 为空）。
-            // 换成已注册身份后 search code=0（7 个 tab）、取流回 5 档。
-            //
-            // 身份从 assets/device.json 读，缺失才用内置常量兜底。
-            String[] dev = readBundledDevice(context);
-            iid = dev != null ? dev[0] : DEV_IID;
-            cdid = dev != null ? dev[1] : DEV_CDID;
-            sp.edit().putString(K_IID, iid).putString(K_CDID, cdid).apply();
-        }
-        this.iid = iid;
-        this.cdid = cdid;
-        this.deviceId = cn.hongguo.tv.account.DeviceIdentity.load(this.context)[0];
+        this(context, null);
     }
 
-    /** 读 assets/device.json，返回 {iid, cdid}；读不到或字段缺失返回 null。 */
-    private static String[] readBundledDevice(Context ctx) {
-        try (java.io.InputStream in = ctx.getAssets().open(ASSET_DEVICE)) {
-            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-            byte[] buf = new byte[2048];
-            int n;
-            while ((n = in.read(buf)) != -1) {
-                out.write(buf, 0, n);
-                if (out.size() > 16384) {
-                    return null;
-                }
-            }
-            org.json.JSONObject j = new org.json.JSONObject(
-                    new String(out.toByteArray(), "UTF-8"));
-            String iid = j.optString("iid", "");
-            String cdid = j.optString("cdid", "");
-            if (iid.isEmpty() || cdid.isEmpty()) {
-                return null;
-            }
-            return new String[]{iid, cdid};
-        } catch (Exception e) {
-            Log.w(TAG, "读取随包设备身份失败，用内置兜底", e);
-            return null;
-        }
+    /** An anonymous, fixed candidate snapshot; never publishes or reads account credentials. */
+    public Api(Context context, cn.hongguo.tv.account.DeviceIdentityMigration.Identity candidateIdentity) {
+        this.context = context.getApplicationContext();
+        this.signer = new RequestSigner(this.context);
+        this.signerAdapter = this::signInto;
+        this.candidateIdentity = candidateIdentity;
+    }
+
+    /** Request creation, not Activity construction, waits for background identity initialization. */
+    private String[] requestIdentity() throws IOException {
+        if (candidateIdentity != null) return new String[]{candidateIdentity.deviceId(),
+                candidateIdentity.installId(), candidateIdentity.cdid(), "", ""};
+        return cn.hongguo.tv.account.DeviceIdentity.awaitReady(context);
     }
 
     private void signInto(String url, Map<String, String> headers, byte[] body) throws IOException {
-        headers.putAll(signer.sign(url, headers, body));
+        // The signed fallback URL may omit installation IDs. Still sign it
+        // with this API instance's same request/candidate identity snapshot.
+        headers.putAll(signer.sign(url, headers, body, requestIdentity()));
+    }
+
+    /** Anonymous candidate validation; never switches the published identity or account. */
+    public static boolean validateIdentity(Context context,
+            cn.hongguo.tv.account.DeviceIdentityMigration.Identity candidate) throws IOException {
+        identityValidationBusinessCode=-1;
+        identityValidationStage="CANDIDATE";
+        if(candidate==null)return false;
+        Api api=new Api(context,candidate);
+        String series="7663491547907755033";
+        identityValidationStage="EPISODES";
+        JSONObject detail;
+        try { detail=api.episodes(series); }
+        catch(RequestSigner.SigningException error) {
+            identityValidationStage="EPISODES_SIGNER_"+error.getCode();throw error;
+        } catch(IOException error) { identityValidationStage="EPISODES_IO";throw error; }
+        identityValidationBusinessCode=detail.optInt("code",-1);
+        identityValidationStage="EPISODES_CODE";
+        if(identityValidationBusinessCode!=0)return false;
+        JSONArray episodes=Api.parseEpisodes(detail,series);
+        identityValidationStage="EPISODES_EMPTY";
+        if(episodes.length()==0)return false;
+        String item=episodes.optJSONObject(0).optString("vid","");
+        identityValidationStage="EPISODE_ITEM";
+        if(item.isEmpty())return false;
+        identityValidationStage="MODEL";
+        JSONObject response;
+        try { response=api.videoModel(item); }
+        catch(RequestSigner.SigningException error) {
+            identityValidationStage="MODEL_SIGNER_"+error.getCode();throw error;
+        } catch(IOException error) { identityValidationStage="MODEL_IO";throw error; }
+        identityValidationBusinessCode=response.optInt("code",-1);
+        identityValidationStage="MODEL_CODE";
+        if(identityValidationBusinessCode!=0)return false;
+        identityValidationStage="MODEL_STRUCTURE";
+        if(findVideoModel(response,item)==null)return false;
+        identityValidationStage="MODEL_TRACKS";
+        if(trackCount(response)<=0)return false;
+        identityValidationStage="ACCEPTED";
+        return true;
     }
 
     private static String digits(int n) {
@@ -120,36 +114,33 @@ public final class Api {
         return sb.toString();
     }
 
-    /** 基础 query 参数。iid 必带（搜索/取流都依赖它），device_id 刻意不带。 */
-    private Map<String, String> baseQuery() {
-        Map<String, String> q = new LinkedHashMap<>();
-        q.put("aid", "8662");
-        q.put("app_name", "novelread");
-        q.put("version_code", "74332");
-        q.put("version_name", "7.4.3.32");
-        q.put("channel", "vivo_8662_64");
-        q.put("device_platform", "android");
-        q.put("device_type", "PGT-AN10");
-        q.put("os_version", "12");
-        q.put("update_version_code", "74332");
-        q.put("iid", iid);
-        q.put("cdid", cdid);
-        q.put("device_id", deviceId);
+    /** Snapshot used by both the actual URL and native signature input. */
+    private Map<String, String> baseQuery() throws IOException {
+        String[] device = requestIdentity();
+        Map<String, String> q = new LinkedHashMap<>(
+                cn.hongguo.tv.account.DeviceRegistration.profile(context));
+        // manifest_version_code is only sent on the proven player routes.
+        q.remove("manifest_version_code");
+        q.put("device_id", device[0]);
+        q.put("iid", device[1]);
+        q.put("cdid", device[2]);
         return q;
     }
 
     private Map<String, String> headers(boolean json) {
         Map<String, String> h = new LinkedHashMap<>();
-        h.put("user-agent", UA);
+        h.put("user-agent", cn.hongguo.tv.account.DeviceRegistration.userAgent(context));
         h.put("accept", "application/json");
         // The desktop client always sends these two; without them the player
         // model routes answer HTTP 200 with a zero-byte body on this account.
         h.put("x-tt-store-region", "cn");
         h.put("x-tt-store-region-src", "did");
         h.put("passport-sdk-version", "5051452");
-        cn.hongguo.tv.account.Account account = cn.hongguo.tv.account.Account.load(context);
-        if (!account.cookie.isEmpty()) h.put("cookie", account.cookie);
-        if (!account.token.isEmpty()) h.put("x-tt-token", account.token);
+        if (candidateIdentity == null) {
+            cn.hongguo.tv.account.Account account = cn.hongguo.tv.account.Account.load(context);
+            if (!account.cookie.isEmpty()) h.put("cookie", account.cookie);
+            if (!account.token.isEmpty()) h.put("x-tt-token", account.token);
+        }
         if (json) {
             h.put("content-type", "application/json; charset=utf-8");
         }
@@ -174,7 +165,7 @@ public final class Api {
                 .collect(java.util.stream.Collectors.joining("&"));
     }
 
-    private String url(String path, Map<String, String> extra) {
+    private String url(String path, Map<String, String> extra) throws IOException {
         Map<String, String> q = baseQuery();
         if (extra != null) {
             q.putAll(extra);
@@ -747,21 +738,42 @@ public final class Api {
         }
     }
 
-    /** 搜索。实测必须带已注册的 iid，否则 100103 PARAM_INVALID。 */
+    /** 手机、官网完整结果、官网建议依次降级，展示前独立核对作品详情。 */
     public JSONObject search(String query) throws IOException {
-        Map<String, String> q = new LinkedHashMap<>();
-        q.put("query", query);
-        q.put("tab_name", "feed");
-        q.put("search_source", "1");
-        q.put("offset", "0");
-        q.put("count", "0");
-        q.put("use_correct", "true");
-        return get("/reading/bookapi/search/tab/v", q);
+        return SearchFallback.search(query,
+                text -> get("/reading/bookapi/search/tab/v", SearchProtocol.query(text, "0", "", "")),
+                new OfficialWebSearch(), this::searchDetails);
+    }
+
+    private Map<String, SeasonMatcher.Metadata> searchDetails(List<String> ids) throws IOException {
+        JSONObject raw = post("/novel/player/multi_video_detail/v1/", episodesBody(join(ids)));
+        return verifiedSearchDetails(ids, raw);
+    }
+
+    /** One malformed/missing candidate must not discard other verified search hits. */
+    static Map<String, SeasonMatcher.Metadata> verifiedSearchDetails(List<String> ids, JSONObject raw) throws IOException {
+        JSONObject data = raw == null ? null : raw.optJSONObject("data");
+        if (data == null || raw.optInt("code", 0) != 0) throw SeasonMatcher.unavailable();
+        Map<String, SeasonMatcher.Metadata> out = new LinkedHashMap<>();
+        for (String id : ids) {
+            JSONObject entry = data.optJSONObject(id);
+            JSONObject video = entry == null ? null : entry.optJSONObject("video_data");
+            try { out.put(id, SeasonMatcher.Metadata.fromIdentity(id, video)); }
+            catch (IOException unavailable) { /* Keep independently verified neighbors. */ }
+        }
+        return out;
     }
 
     /** 季发现用的有界搜索，搜索结果仅作为待核对官方详情的候选。 */
     public List<Series> seasonSearch(String query) throws IOException {
         return SeasonSearch.find(query, q -> get("/reading/bookapi/search/tab/v", q));
+    }
+
+    /** 季发现复用候选来源，官方季关系及集数仍由 SeasonRepository 单独核验。 */
+    public SeasonDiscovery.Result seasonDiscovery(String query) throws IOException {
+        return SeasonDiscovery.discover(query,
+                params -> get("/reading/bookapi/search/tab/v", params),
+                new OfficialWebSearch());
     }
 
     /** 官方季身份；批量响应可省略集列表，匹配成员由仓库补单剧详情。 */
@@ -776,13 +788,9 @@ public final class Api {
         for (int start = 0; start < ids.size(); start += META_BATCH) {
             List<String> batch = ids.subList(start, Math.min(start + META_BATCH, ids.size()));
             JSONObject raw = post("/novel/player/multi_video_detail/v1/", episodesBody(join(batch)));
-            JSONObject data = raw.optJSONObject("data");
-            if (raw.optInt("code", 0) != 0 || data == null) throw SeasonMatcher.unavailable();
-            for (String sid : batch) {
-                JSONObject entry = data.optJSONObject(sid);
-                JSONObject video = entry == null ? null : entry.optJSONObject("video_data");
-                out.put(sid, SeasonMatcher.Metadata.fromIdentity(sid, video));
-            }
+            // Missing optional entries leave a gap; the repository keeps verified neighbors.
+            // A missing mandatory current series is still rejected at the repository boundary.
+            out.putAll(verifiedSearchDetails(batch, raw));
         }
         return out;
     }
@@ -928,16 +936,23 @@ public final class Api {
      */
     public static JSONArray parseEpisodes(JSONObject resp, String seriesId) {
         JSONArray out = new JSONArray();
+        if (resp == null || seriesId == null || seriesId.isEmpty()
+                || resp.optInt("code", resp.optInt("status_code", 0)) != 0) return out;
         JSONObject data = resp == null ? null : resp.optJSONObject("data");
         if (data == null) {
             return out;
         }
         JSONObject node = data.optJSONObject(seriesId);
         if (node == null && data.length() > 0) {
-            // 兼容：偶尔键不是 series_id 本身
+            // Legacy envelopes may omit the keyed series ID. Only explicit
+            // matching metadata can identify a replacement; an arbitrary first
+            // entry can belong to another work in a partial batch response.
             java.util.Iterator<String> it = data.keys();
-            if (it.hasNext()) {
-                node = data.optJSONObject(it.next());
+            while (it.hasNext()) {
+                JSONObject candidate = data.optJSONObject(it.next());
+                if (!episodeIdentityMatches(candidate, seriesId)) continue;
+                if (node != null) return out;
+                node = candidate;
             }
         }
         if (node == null) {
@@ -947,6 +962,10 @@ public final class Api {
         if (vd == null) {
             vd = node;
         }
+        String entryId = node.optString("series_id", "");
+        String videoId = vd.optString("series_id", "");
+        if ((!entryId.isEmpty() && !seriesId.equals(entryId))
+                || (!videoId.isEmpty() && !seriesId.equals(videoId))) return out;
         JSONArray list = vd.optJSONArray("video_list");
         if (list == null) {
             return out;
@@ -980,6 +999,16 @@ public final class Api {
             out.put(o);
         }
         return out;
+    }
+
+    private static boolean episodeIdentityMatches(JSONObject entry, String requested) {
+        if (entry == null) return false;
+        JSONObject video = entry.optJSONObject("video_data");
+        String entryId = entry.optString("series_id", "");
+        String videoId = video == null ? "" : video.optString("series_id", "");
+        return (requested.equals(entryId) || requested.equals(videoId))
+                && (entryId.isEmpty() || requested.equals(entryId))
+                && (videoId.isEmpty() || requested.equals(videoId));
     }
 
     /**
@@ -1099,12 +1128,20 @@ public final class Api {
             return 0;
         }
         Object list = vm.opt("video_list");
-        return list instanceof org.json.JSONArray ? ((org.json.JSONArray) list).length() : 0;
+        if (list instanceof org.json.JSONArray) return ((org.json.JSONArray) list).length();
+        if (list instanceof JSONObject) {
+            JSONObject tracks = (JSONObject) list;
+            int count = 0;
+            java.util.Iterator<String> keys = tracks.keys();
+            while (keys.hasNext()) if (tracks.optJSONObject(keys.next()) != null) count++;
+            return count;
+        }
+        return 0;
     }
 
     /** 在响应里定位 video_model 对象，兼容「字符串包裹」和「按 vid 分桶」两种形态。 */
     public static JSONObject findVideoModel(JSONObject resp, String vid) {
-        if (resp == null) {
+        if (resp == null || (resp.has("code") && !"0".equals(String.valueOf(resp.opt("code"))))) {
             return null;
         }
         JSONObject data = resp.optJSONObject("data");
@@ -1112,23 +1149,46 @@ public final class Api {
             return null;
         }
         JSONObject node = data;
-        JSONObject typed = data.optJSONObject("1004");
-        if (typed != null) node = typed;
-        if (vid != null && node.optJSONObject(vid) != null) {
+        boolean mapped = false;
+        if (data.has("video_model_data")) {
+            node = data.optJSONObject("video_model_data");
+            mapped = true;
+        } else if (data.has("1004")) {
+            node = data.optJSONObject("1004");
+            mapped = true;
+        }
+        if (node == null) return null;
+        if (!mapped) {
+            java.util.Iterator<String> keys = node.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                JSONObject entry = node.optJSONObject(key);
+                if (!"video_model".equals(key) && entry != null && entry.has("video_model")) {
+                    mapped = true;
+                    break;
+                }
+            }
+        }
+        if (mapped || !node.has("video_model")) {
+            if (vid == null) {
+                if (node.length() != 1) return null;
+                vid = node.keys().next();
+            }
             node = node.optJSONObject(vid);
+            if (node == null) return null;
         }
         Object raw = node.opt("video_model");
+        JSONObject model;
         if (raw instanceof JSONObject) {
-            return (JSONObject) raw;
-        }
-        if (raw instanceof String && !((String) raw).isEmpty()) {
+            model = (JSONObject) raw;
+        } else if (raw instanceof String && !((String) raw).isEmpty()) {
             try {
-                return new JSONObject((String) raw);
+                model = new JSONObject((String) raw);
             } catch (Exception ignored) {
                 return null;
             }
-        }
-        return null;
+        } else return null;
+        return model;
     }
 
     /**

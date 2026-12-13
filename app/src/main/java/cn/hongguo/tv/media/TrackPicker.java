@@ -259,33 +259,40 @@ public final class TrackPicker {
     private static boolean probe(String mime, int w, int h) {
         try {
             MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
-            boolean hasMime = false;
+            java.util.List<Boolean> sizes = new java.util.ArrayList<>();
             for (MediaCodecInfo info : list.getCodecInfos()) {
                 if (info.isEncoder()) continue;
                 for (String type : info.getSupportedTypes()) {
                     if (!type.equalsIgnoreCase(mime)) continue;
-                    hasMime = true;
                     // A MIME match alone is not enough: a 1080p track on a
                     // decoder capped at 720p still fails at surface creation.
                     try {
                         MediaCodecInfo.VideoCapabilities video = info.getCapabilitiesForType(type).getVideoCapabilities();
-                        if (video != null && video.isSizeSupported(w, h)) return true;
+                        sizes.add(video == null ? null : video.isSizeSupported(w, h));
                     } catch (Throwable ignored) {
                         // Some vendor codecs expose no video capabilities.
-                        return true;
+                        sizes.add(null);
                     }
                 }
             }
-            // Vendor codecs are inconsistent; if a MIME exists at all, let
-            // MediaPlayer make the final call rather than hiding every track.
-            if (hasMime) {
+            // Missing vendor capability data remains usable, but an explicit
+            // size rejection from every decoder must not be ignored.
+            boolean supported = acceptsDecoderSizes(sizes);
+            if (supported && !sizes.contains(Boolean.TRUE)) {
                 Log.i(TAG, "解码器未报告尺寸能力，按 MIME 存在处理 " + mime + " " + w + "x" + h);
-                return true;
             }
-            return false;
+            return supported;
         } catch (Throwable e) {
             Log.w(TAG, "查询解码器失败，按支持处理", e);
             return true;    // 查不到时不阻塞播放，让 MediaPlayer 自己报错
         }
+    }
+
+    /** Null means a vendor decoder did not expose size capabilities. */
+    static boolean acceptsDecoderSizes(java.util.List<Boolean> sizes) {
+        for (Boolean supported : sizes) {
+            if (supported == null || supported) return true;
+        }
+        return false;
     }
 }

@@ -38,8 +38,7 @@ public class PlayerSeasonDeviceTest extends InstrumentationTestCase {
 
     @Override protected void setUp() throws Exception {
         super.setUp();
-        assertTrue(getInstrumentation().getTargetContext().getPackageName().endsWith(".qa"));
-        cn.hongguo.tv.account.Account.clear(getInstrumentation().getTargetContext());
+        QaAccountFixture.requireAnonymous(getInstrumentation().getTargetContext());
         Intent intent = new Intent(getInstrumentation().getTargetContext(), SeasonPlayerFixtureActivity.class)
                 .putExtra(PlayerActivity.EXTRA_SERIES_ID, SOURCE).putExtra(PlayerActivity.EXTRA_TITLE, "离线第一季")
                 .putExtra(PlayerActivity.EXTRA_COVER, "fixture-cover-one")
@@ -119,13 +118,18 @@ public class PlayerSeasonDeviceTest extends InstrumentationTestCase {
         } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
     }
     private SeasonRepository.Overview overview() {
+        return overview(true, true);
+    }
+    private SeasonRepository.Overview overview(boolean complete, boolean hasNext) {
         try {
             SeasonRepository.Season current = season(SOURCE, 1, "离线第一季", "fixture-cover-one");
             SeasonRepository.Season next = season(TARGET, 2, "离线第二季", "fixture-cover-two");
             Constructor<SeasonRepository.Overview> c = SeasonRepository.Overview.class.getDeclaredConstructor(
                     String.class, String.class, String.class, List.class, SeasonRepository.Season.class,
-                    SeasonRepository.Season.class, boolean.class);
-            c.setAccessible(true); return c.newInstance(SOURCE, "found", "official", Arrays.asList(current, next), current, next, false);
+                    SeasonRepository.Season.class, boolean.class, boolean.class, String.class);
+            c.setAccessible(true); return c.newInstance(SOURCE, hasNext ? "found" : "single", "official",
+                    hasNext ? Arrays.asList(current, next) : java.util.Collections.singletonList(current),
+                    current, hasNext ? next : null, false, complete, complete ? "mobile" : "official-web");
         } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
     }
     private Object target() {
@@ -209,6 +213,67 @@ public class PlayerSeasonDeviceTest extends InstrumentationTestCase {
             set("autoplay",true); invoke("continueAtSeasonEnd",new Class<?>[0]);
             assertEquals(TARGET,field("seriesId")); assertEquals(0,field("index"));
             return null;
+        });
+    }
+
+    public void testPartialWithoutNextKeepsEndedStateAndShowsFoundSeasonsWithRefresh() {
+        main(() -> {
+            set("seasonOverview", overview(false, false)); set("index", 4); set("autoplay", true);
+            coordinator().completed(); invoke("updateSeasonLabel", new Class<?>[0]);
+            invoke("continueAtSeasonEnd", new Class<?>[0]);
+            assertEquals(SOURCE, field("seriesId")); assertTrue(coordinator().ended());
+            assertTrue(status().contains("下一季尚未确认")); assertFalse(status().contains("全部季已播放完毕"));
+            assertEquals("已找到 1 季 · 刷新", ((TextView)field("seasonsView")).getText().toString());
+            invoke("displaySeasonPicker", new Class<?>[0]);
+            AlertDialog picker = (AlertDialog)field("seasonPicker");
+            assertEquals(1, picker.getListView().getCount());
+            assertTrue(contains(picker.getWindow().getDecorView(), "已找到 1 季 · 可刷新"));
+            assertTrue(picker.getButton(AlertDialog.BUTTON_NEUTRAL).isEnabled());
+            picker.dismiss(); return null;
+        });
+    }
+
+    public void testPartialVerifiedAdjacentTargetStillRequiresAutoplay() {
+        main(() -> {
+            set("capIndex", 1); set("seasonOverview", overview(false, true)); set("nextTarget", target());
+            set("index", 4); set("autoplay", false); coordinator().completed();
+            invoke("continueAtSeasonEnd", new Class<?>[0]); assertEquals(SOURCE, field("seriesId"));
+            set("autoplay", true); invoke("continueAtSeasonEnd", new Class<?>[0]);
+            assertEquals(TARGET, field("seriesId")); assertEquals(0, field("index")); return null;
+        });
+    }
+
+    public void testOpeningPartialSeasonPickerRefreshesActivityAndRepositorySnapshots() throws Exception {
+        AtomicInteger reads = new AtomicInteger();
+        cn.hongguo.tv.api.SeasonMatcher.Metadata current = cn.hongguo.tv.api.SeasonMatcher.Metadata.from(SOURCE,
+                new org.json.JSONObject().put("series_id", SOURCE).put("series_title", "离线第一季")
+                        .put("related_album_id", "9933333333333333333").put("season_index", 1).put("content_type", 2)
+                        .put("total_episode", 5).put("video_list", new org.json.JSONArray().put(
+                                new org.json.JSONObject().put("vid_index", 1).put("vid", "fixture-one"))));
+        SeasonRepository repository = new SeasonRepository(new SeasonRepository.Source() {
+            @Override public java.util.Map<String, cn.hongguo.tv.api.SeasonMatcher.Metadata> details(List<String> ids) {
+                return java.util.Collections.singletonMap(SOURCE, current);
+            }
+            @Override public List<Api.Series> search(String query) { reads.incrementAndGet(); return java.util.Collections.emptyList(); }
+            @Override public cn.hongguo.tv.api.SeasonDiscovery.Result discover(String query) {
+                search(query); return new cn.hongguo.tv.api.SeasonDiscovery.Result(
+                        java.util.Collections.emptyList(), false, "official-web");
+            }
+        }, 4, 100000, 100000, () -> 1L);
+        repository.overview(SOURCE); assertEquals(1, reads.get());
+        main(() -> {
+            set("seasons", repository); set("seasonOverview", overview(false, false));
+            invoke("showSeasonPicker", new Class<?>[0]); return null;
+        });
+        long until = android.os.SystemClock.uptimeMillis() + 5000;
+        while (android.os.SystemClock.uptimeMillis() < until && !main(() -> {
+            AlertDialog picker = (AlertDialog)field("seasonPicker");
+            return reads.get() == 2 && picker != null && picker.isShowing();
+        })) Thread.sleep(20);
+        assertEquals("显式打开部分季信息没有绕过两层缓存", 2, reads.get());
+        main(() -> {
+            AlertDialog picker = (AlertDialog)field("seasonPicker");
+            assertNotNull(picker); assertTrue(picker.isShowing()); picker.dismiss(); return null;
         });
     }
 

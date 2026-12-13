@@ -1,3 +1,20 @@
+# TV 1.3.17 独立设备与搜索播放验收
+
+2026-12-13（Asia/Shanghai）。所有 Android 操作显式指定 MuMu 管理器确认的实例 0，不操作默认 ADB 所连实体手机，不卸载正式客户端或清除用户数据。
+
+- 原 MuMu 0 网络恢复后报告 VALIDATED，DNS 与外网连通，模拟器全局代理关闭。为 ARM32 另行创建 index 1 / Android 12 的请求返回 60014「android engine not installed」；现有 Android 15 只支持 ARM64/x86_64，本轮没有 ARM32 Android 运行时或实体电视验收。
+- 单变量真 A/B 找到模型空响应的根因：同一已登记候选、签名/query 与两组 host 中，精简 package/version UA 都返回 HTTP 200 空体；仅改为实际 Build 的完整 Android/Build/tt-ok UA，两组均返回 code=0 和 5 个有效轨道，是否携带 manifest_version_code 不影响这一结论。没有更换同字节签名库、灌入证书或放宽 ready gate。
+- 正常 Application 使用同一旧候选恢复，REGISTERED → COMMITTED，注册次数仍为 1，validationStage=ACCEPTED。随后冷恢复 1/1、native signer 2/2、正常只读接口 10/10，共 13 项通过。详情、三个模型 route 等分别有真实结果；证书回调未被请求，不将缺证书作为已确认根因。
+- 两项真实搜索 Journey 均通过：精确标题返回 9 项，选中真实 UI listener 对象后与正常 API 的 SID/title 核对，再打开原 SID 详情 122 集并进入同 SID Player；默认「重生」返回 10 项，详情 129 集。两项分别有 1920×1080 / 1080×1920 的真实解码，6 次 surface 采样中 5 对发生变化，画面非空，时钟推进 1785/1787ms，本机当前集历史保存成功。官方语义搜索不保证所有候选标题 literal 包含关键词；旧的 all-title 断言失败保留，修正测试没有修改生产搜索结果。
+- 当前普通 Debug 全 JVM 套件 35 文件、283/283，0 failure/error/skip。工具完整套件 53/53，包含发布合同、外部验收合同、离线/真实 QA parser 与 Windows CRLF 元数据回归；CI 已改为发现全部 `test_*.py`，不再漏掉后验脚本测试。`lintRelease` 退出 0、无 Error/Fatal，仍有 21 项 Warning，不能称 warning-free。工具测试不访问凭据或公网。
+- 离线 UI 独立包没有 Internet 权限、没有产品 native、跳过注册。MuMu 0 最终 11 组 73/73，SQLite 1500 条分页、历史隔离/确认与遥控 UI 等通过；首轮 ADB 255 的 68/73 失败报告保留，不称连续两轮全绿。离线 parser 普通及 `-O` 各 15/15。
+- ARM32 `libEncryptor.so` 与真实 `com.cmic.applog.encryptor.EncryptorUtil` 宿主已补齐，按进程位数选库及固定摘要；缺件传 null registrar 不消耗预算。四个官方版本、两 ABI 的 22 组 fixture 与样本密文逐字节一致，相关 JVM 11/11。native VM 对照不是 Android 实机证据。
+- 正式 R8 双 ABI 原签名候选 `hongguo-tv-1.3.17.APK` 为 3264480 字节，SHA-256 `2d0423f40aafecdabdcb28ccbb9304c0e4f39031e5931596e69b8855c217daff`，包名 `cn.hongguo.tv`、code 33，非 debuggable、未注册 marker。7 个 native 文件逐字节与源码一致；实际 release DEX 中两个 JNI 宿主及 public static native `byte[] ttEncrypt(byte[], int)` 保留。该正式包没有覆盖安装到用户应用，不能以 QA 的真实播放冒充正式用户覆盖升级。
+
+证据：`_work/live-arm64/production-readonly-green.json`、`production-journey-exact-title.json`、`production-journey-default-final.json`、`_work/offline-ui/results.json`、`_work/live-arm32/environment.json`、`_work/release-readiness/tv-final/`。真实短信/MFA、既有用户账号连续性与云端写入没有本轮人工交互验证；状态机、匿名初始化和受控测试分开记录。公开发布与下载 SHA 以最终交付报告为准。
+
+ARM64 注册 leaf 来源于用户提供的官方 7.4.7.32 APK；ARM32 来源于官方 `com.bytedance.frameworks:encryptor:1.0.2.noasan-alpha.3` AAR，详细来源与固定摘要见 D 盘 APK 分析报告。来源/兼容性证据不构成专有组件再分发许可已确认。
+
 # TV 1.3.15 排行榜布局验收
 
 2026-12-06。排行榜从单列大卡改为三列紧凑网格，标题/分类和榜单/状态各占一行。MuMu Android 15 的 2560×1440 窗口实际完整显示 12 部作品，长标题保留两行，季信息与推荐数没有纵向裁切。窗口变窄按可用宽度减少列数。
@@ -46,7 +63,7 @@
 - 正式 1.3.0/code 16 以原包名 `cn.hongguo.tv`、原签名覆盖安装成功。安装前后七份完整账号、设备、偏好与数据库文件的字节摘要均一致；1419 条历史、3 部收藏、移除记录 0、待上传 0 的全部内容一致，账号仍保持登录。
 - 正式安装包 2598419 字节，SHA-256 `275abc99ab92cf0b3fa010911fcc8a7a2f62782bfb2c0938ced4f757d4305275`。设备实际安装 APK 字节与本次正式构建一致。
 
-设备验收使用同一 MuMu，真实解码结果来自 TV 播放器。公开发行包的下载摘要和独立 TV 更新清单可通过 `python -B tools/verify-release.py` 复验；发布器同时核对原签名、已推送的源码提交与不可覆盖的版本标签。
+设备验收使用同一 MuMu，真实解码结果来自 TV 播放器。公开发行包的下载摘要和独立 TV 更新清单可通过 `python -B tools/verify-release.py --apk $apk --sha256 $sha256 --source-commit $commit` 复验，参数取自同一份构建验收记录；发布器同时核对原签名、已推送的源码提交与不可覆盖的版本标签。
 
 # TV 1.1.0 验收记录
 

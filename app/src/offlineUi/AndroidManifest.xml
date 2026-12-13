@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" tools:node="remove" />
+    <application android:name="android.app.Application" android:label="红果TV离线验收"
+        tools:replace="android:name,android:label">
+        <activity android:name="cn.hongguo.tv.ui.CatalogRefreshFixtureActivity" android:configChanges="orientation|screenSize|keyboardHidden" android:exported="false" android:screenOrientation="landscape" />
+        <activity android:name="cn.hongguo.tv.ui.SearchFixtureActivity" android:configChanges="orientation|screenSize|keyboardHidden" android:exported="false" android:screenOrientation="landscape" />
+        <activity android:name="cn.hongguo.tv.ui.RankingsFixtureActivity" android:configChanges="orientation|screenSize|keyboardHidden" android:exported="false" android:screenOrientation="landscape" />
+        <activity android:name="cn.hongguo.tv.ui.SeasonPlayerFixtureActivity" android:configChanges="orientation|screenSize|keyboardHidden" android:exported="false" android:screenOrientation="landscape" />
+    </application>
+</manifest>

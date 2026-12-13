@@ -126,20 +126,27 @@ public class MainActivity extends TvActivity {
                     boolean hot="hot_score".equals(order);
                     FeaturedCatalog.Source primary=()->loadFeaturedCategory(selectedGenre,order);
                     List<Api.Series> items=hot?FeaturedCatalog.hot(primary,()->FeaturedCatalog.officialHot(selectedGenre)):primary.read();
-                    if(!items.isEmpty())catalogs.save(selectedGenre,"",hot?"featured_hot":order,items);
+                    // A successful empty reply is authoritative: replace the
+                    // corresponding snapshots so a later offline launch cannot
+                    // resurrect a rail that the service has removed. Keep
+                    // failed requests on the old snapshot (the catch below).
+                    catalogs.save(selectedGenre,"",hot?"featured_hot":order,items);
+                    if(hot&&items.isEmpty())catalogs.save(selectedGenre,"","hot_score",items);
                     runOnUiThread(()->{
                         if(request!=generation||isDestroyed())return;
                         if(!items.isEmpty())sections.put(order,items);
+                        else sections.remove(order);
                         finishHomeRail(selectedGenre,!items.isEmpty(),false);
                     });
                 }else{
-                    Api.BrowsePage batch=api.browse(selectedGenre,selectedTheme,order,0,18);
-                    if(!batch.items.isEmpty())catalogs.save(selectedGenre,selectedTheme,order,batch.items);
+                    Api.BrowsePage batch=requestBrowse(selectedGenre,selectedTheme,order,0,18);
+                    catalogs.save(selectedGenre,selectedTheme,order,batch.items);
                     runOnUiThread(()->{
                         if(request!=generation||isDestroyed())return;
                         offset=batch.nextOffset;
                         moreAvailable=batch.hasMore;
                         if(!batch.items.isEmpty()||batch.hasMore)sections.put(order,batch.items);
+                        else sections.remove(order);
                         render();
                         setStatus(batch.items.isEmpty()?"这个分类暂时没有内容，试试其他题材。":GENRES[selectedGenre]+" · "+themeName);
                     });
@@ -155,6 +162,12 @@ public class MainActivity extends TvActivity {
 
     List<Api.Series> loadFeaturedCategory(int selectedGenre, String order) throws java.io.IOException {
         return api.browse(selectedGenre, "", order, 0, 18).items;
+    }
+
+    /** Keep the first-page response boundary controllable in isolated catalog regressions. */
+    Api.BrowsePage requestBrowse(int selectedGenre, String selectedTheme, String order, int start, int count)
+            throws java.io.IOException {
+        return api.browse(selectedGenre, selectedTheme, order, start, count);
     }
 
     private void finishHomeRail(int selectedGenre, boolean hasNewItems, boolean failed){

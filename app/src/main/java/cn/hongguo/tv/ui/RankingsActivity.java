@@ -87,7 +87,7 @@ public class RankingsActivity extends TvActivity {
         results.setAlignmentMode(GridLayout.ALIGN_BOUNDS);
         resultsScroll.addView(results, new ScrollView.LayoutParams(-1, -2));
         resultsScroll.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
-            if (r - l != oldR - oldL) layoutResults();
+            if (r - l != oldR - oldL || b - t != oldB - oldT) layoutResults();
         });
         root.addView(resultsScroll, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
@@ -203,22 +203,46 @@ public class RankingsActivity extends TvActivity {
     }
 
     private void layoutResults() {
-        int width = resultsScroll.getWidth();
-        if (width <= 0) return;
+        int width = resultsScroll.getWidth() - resultsScroll.getPaddingLeft() - resultsScroll.getPaddingRight();
+        int height = resultsScroll.getHeight() - resultsScroll.getPaddingTop() - resultsScroll.getPaddingBottom();
+        if (width <= 0 || height <= 0) return;
         columns = Math.max(1, Math.min(3, (width + dp(8)) / dp(280)));
         // Clear explicit old row/column specs before reducing the column count.
         for (int i = 0; i < results.getChildCount(); i++)
             results.getChildAt(i).setLayoutParams(new GridLayout.LayoutParams());
         results.setColumnCount(columns);
         int cellWidth = (width - dp(8) * (columns - 1)) / columns;
+        // Four rows fit the actual viewport, including gaps. A wide phone can
+        // have much less vertical space than a 16:9 TV after density fitting.
+        int cellHeight = Math.min(dp(96), Math.max(1, (height - dp(8) * 3) / 4));
+        int verticalPadding = cellHeight < dp(96) ? dp(4) : dp(8);
+        for (int i = 0; i < results.getChildCount(); i++) {
+            View item = results.getChildAt(i);
+            if (!(item instanceof LinearLayout) || "rank-retry".equals(item.getTag())) continue;
+            LinearLayout row = (LinearLayout) item;
+            row.setPadding(dp(8), verticalPadding, dp(10), verticalPadding);
+            View copy = row.getChildAt(1);
+            int copyWidth = Math.max(1, cellWidth - row.getPaddingLeft() - row.getPaddingRight() - dp(50));
+            copy.measure(View.MeasureSpec.makeMeasureSpec(copyWidth, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            // Preserve two-line titles and both metadata lines when larger
+            // system fonts need more height than the four-row budget permits.
+            cellHeight = Math.max(cellHeight, copy.getMeasuredHeight() + verticalPadding * 2);
+        }
         for (int i = 0; i < results.getChildCount(); i++) {
             View item = results.getChildAt(i);
             GridLayout.LayoutParams params = new GridLayout.LayoutParams(
                     GridLayout.spec(i / columns), GridLayout.spec(i % columns));
             params.width = cellWidth;
-            params.height = dp("rank-retry".equals(item.getTag()) ? 44 : 96);
+            params.height = "rank-retry".equals(item.getTag()) ? dp(44) : cellHeight;
             params.setMargins(0, 0, i % columns + 1 < columns ? dp(8) : 0, dp(8));
             item.setLayoutParams(params);
+            if (item instanceof LinearLayout && !"rank-retry".equals(item.getTag())) {
+                View cover = ((LinearLayout) item).getChildAt(0);
+                LinearLayout.LayoutParams coverParams = (LinearLayout.LayoutParams) cover.getLayoutParams();
+                coverParams.height = Math.min(dp(68), cellHeight - verticalPadding * 2);
+                cover.setLayoutParams(coverParams);
+            }
         }
         linkFocus();
     }

@@ -24,9 +24,9 @@ public class NativeSignerDeviceTest extends InstrumentationTestCase {
         // The native SDK sees a synthetic anonymous request; there is no HTTP call.
         RequestSigner.bind(context);
         Map<String, String> headers = new LinkedHashMap<>();
-        headers.put("User-Agent", "com.phoenix.read/74332");
+        headers.put("User-Agent", "com.phoenix.read/74732");
         Map<String, String> signed = new RequestSigner(context).sign(
-                "https://api3-normal-lq.fqnovel.com/reading/user/info/v?version_name=7.4.3.32&version_code=74332&aid=1967", headers);
+                "https://api3-normal-lq.fqnovel.com/reading/user/info/v?version_name=7.4.7.32&version_code=74732&aid=8662", headers);
         assertTrue(signed.containsKey("X-Argus"));
         assertTrue(signed.containsKey("X-Gorgon"));
         assertTrue(signed.containsKey("X-Khronos"));
@@ -34,7 +34,7 @@ public class NativeSignerDeviceTest extends InstrumentationTestCase {
         // A second signing call exercises the ready path when only the SDK's
         // HTTP manager callback exists, as on the packaged ARM32 implementation.
         assertTrue(new RequestSigner(context).sign(
-                "https://api3-normal-lq.fqnovel.com/reading/user/info/v?version_name=7.4.3.32&version_code=74332&aid=1967", headers)
+                "https://api3-normal-lq.fqnovel.com/reading/user/info/v?version_name=7.4.7.32&version_code=74732&aid=8662", headers)
                 .containsKey("X-Gorgon"));
         assertTrue(RequestSigner.isReady());
         android.util.Log.i("HgNativeCheck", "processBits=" + (process64Bit ? 64 : 32)

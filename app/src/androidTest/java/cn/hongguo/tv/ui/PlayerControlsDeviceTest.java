@@ -3,6 +3,7 @@ package cn.hongguo.tv.ui;
 import android.content.Intent;
 import android.media.MediaPlayer;
 import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.test.InstrumentationTestCase;
 import android.view.KeyEvent;
@@ -10,6 +11,9 @@ import android.view.View;
 import android.widget.TextView;
 
 import java.lang.reflect.Field;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -25,9 +29,7 @@ public class PlayerControlsDeviceTest extends InstrumentationTestCase {
 
     @Override protected void setUp() throws Exception {
         super.setUp();
-        assertTrue("控制栏测试只允许独立 QA 包",
-                getInstrumentation().getTargetContext().getPackageName().endsWith(".qa"));
-        cn.hongguo.tv.account.Account.clear(getInstrumentation().getTargetContext());
+        QaAccountFixture.requireAnonymous(getInstrumentation().getTargetContext());
         Intent intent = new Intent(getInstrumentation().getTargetContext(), SeasonPlayerFixtureActivity.class)
                 .putExtra(PlayerActivity.EXTRA_SERIES_ID, SOURCE)
                 .putExtra(PlayerActivity.EXTRA_TITLE, "离线遥控器控制栏验收")
@@ -59,8 +61,12 @@ public class PlayerControlsDeviceTest extends InstrumentationTestCase {
 
     @Override protected void tearDown() throws Exception {
         try {
-            if (player != null) main(() -> { player.finish(); return null; });
-            getInstrumentation().waitForIdleSync();
+            if (player != null) {
+                main(() -> { if (!player.isFinishing() && !player.isDestroyed()) player.finish(); return null; });
+                long until = SystemClock.uptimeMillis() + 5000;
+                while (SystemClock.uptimeMillis() < until && !main(player::isDestroyed)) Thread.sleep(20);
+                assertTrue("上一项受控播放器尚未销毁", main(player::isDestroyed));
+            }
         } finally { super.tearDown(); }
     }
 
@@ -92,7 +98,6 @@ public class PlayerControlsDeviceTest extends InstrumentationTestCase {
     public void testUnknownKeyDoesNotRevealControls() throws Exception {
         press(KeyEvent.KEYCODE_UNKNOWN);
         Thread.sleep(350);
-        getInstrumentation().waitForIdleSync();
         assertTrue("未处理的按键也唤起了播放器控制栏", main(() -> overlay().getAlpha() < .05f));
         assertTrue("未处理的按键改变了播放状态", main(() -> decoder.isPlaying()));
     }
@@ -140,7 +145,8 @@ public class PlayerControlsDeviceTest extends InstrumentationTestCase {
         // Include the real 250ms hide animation and a small main-thread scheduling margin.
         long remaining = pressedAt + hideDelay + 750 - SystemClock.uptimeMillis();
         if (remaining > 0) Thread.sleep(remaining);
-        getInstrumentation().waitForIdleSync();
+        // Observe the required timer state, not unrelated renderer/global queue idleness.
+        main(() -> null);
     }
 
     private View overlay() { return (View) field("overlay"); }
@@ -153,7 +159,29 @@ public class PlayerControlsDeviceTest extends InstrumentationTestCase {
 
     private <T> T main(Supplier<T> action) {
         AtomicReference<T> value = new AtomicReference<>();
-        getInstrumentation().runOnMainSync(() -> value.set(action.get()));
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        AtomicBoolean cancelled = new AtomicBoolean();
+        CountDownLatch completed = new CountDownLatch(1);
+        boolean posted = new Handler(Looper.getMainLooper()).post(() -> {
+            try { if (!cancelled.get()) value.set(action.get()); }
+            catch (Throwable error) { failure.set(error); }
+            finally { completed.countDown(); }
+        });
+        assertTrue("受控播放器主线程拒绝测试回调", posted);
+        try {
+            if (!completed.await(5, TimeUnit.SECONDS)) {
+                cancelled.set(true);
+                fail("受控播放器主线程回调超过 5 秒");
+            }
+        } catch (InterruptedException error) {
+            cancelled.set(true);
+            Thread.currentThread().interrupt();
+            throw new AssertionError(error);
+        }
+        Throwable error = failure.get();
+        if (error instanceof Error) throw (Error) error;
+        if (error instanceof RuntimeException) throw (RuntimeException) error;
+        if (error != null) throw new AssertionError(error);
         return value.get();
     }
 

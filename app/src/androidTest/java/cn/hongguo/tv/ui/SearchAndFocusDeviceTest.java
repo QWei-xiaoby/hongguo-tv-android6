@@ -127,10 +127,143 @@ public class SearchAndFocusDeviceTest extends InstrumentationTestCase {
     public void testEmptySearchCanReturnToSelectQuery() throws Exception {
         search = (SearchFixtureActivity) open(SearchFixtureActivity.class);
         submit(SearchFixtureActivity.EMPTY_QUERY);
-        waitFor("没有结果时未聚焦改词", () -> results().getChildCount() == 1 && results().getChildAt(0).hasFocus());
+        waitFor("没有结果时未聚焦改词", () -> results().getChildCount() == 1 && results().getChildAt(0).hasFocus()
+                && "没有找到短剧".contentEquals(((TextView) field(SearchActivity.class, search, "status")).getText()));
+        assertEquals("修改关键词", main(() -> ((TextView) results().getChildAt(0)).getText().toString()));
         assertTrue(main(() -> results().getChildAt(0).performClick()));
         assertTrue(main(() -> input().hasFocus() && input().getSelectionStart() == 0
                 && input().getSelectionEnd() == input().length()));
+    }
+
+    public void testMissingComponentExplainsPausedSearchWithoutRetryLoop() throws Exception {
+        search = (SearchFixtureActivity) open(SearchFixtureActivity.class);
+        search.initializationPaused = true;
+        submit(SearchFixtureActivity.RETRY_QUERY);
+        waitFor("缺件后没有显示可操作的提示", () -> results().getChildCount() == 1
+                && results().getChildAt(0).hasFocus());
+        assertTrue(status().contains("设备初始化已暂停"));
+        assertTrue(status().contains("覆盖更新"));
+        assertFalse(status().contains("受控网络错误"));
+        assertEquals("返回", main(() -> ((TextView) results().getChildAt(0)).getText().toString()));
+        assertTrue(main(() -> results().getChildAt(0).performClick()));
+        waitFor("缺件提示的返回按钮未退出搜索页", search::isFinishing);
+        assertEquals(1, search.totalRequests.get());
+    }
+
+    public void testPausedInitializationKeepsExplicitServiceAndEmptyResults() throws Exception {
+        search = (SearchFixtureActivity) open(SearchFixtureActivity.class);
+        search.initializationPaused = true;
+        submit(SearchFixtureActivity.RESTRICTED_QUERY);
+        waitFor("明确的服务提示被覆盖", () -> results().getChildCount() == 1
+                && "重试搜索".contentEquals(((TextView) results().getChildAt(0)).getText()));
+        assertEquals("搜索请求暂时受限（101144），请稍后重试", status());
+        submit(SearchFixtureActivity.EMPTY_QUERY);
+        waitFor("有效空结果未提供改词入口", () -> results().getChildCount() == 1
+                && "修改关键词".contentEquals(((TextView) results().getChildAt(0)).getText()));
+        assertEquals("没有找到短剧", status());
+        assertEquals(2, search.totalRequests.get());
+    }
+
+    public void testLocalInitializationStatusDoesNotHideAValidSearchResult() throws Exception {
+        search = (SearchFixtureActivity) open(SearchFixtureActivity.class);
+        search.initializationPaused = true;
+        submit(SearchFixtureActivity.FAST_QUERY);
+        waitFor("已返回的有效作品应继续可选", () -> results().getChildCount() == 1
+                && SearchFixtureActivity.RESULT_TITLE.contentEquals(results().getChildAt(0).getContentDescription()));
+        assertEquals("找到 1 部", status());
+    }
+
+    public void testDramaTabAcceptsObjectNestedHighlightAndDistinctArrayRows() throws Exception {
+        search = (SearchFixtureActivity) open(SearchFixtureActivity.class);
+        submit(SearchFixtureActivity.SHAPES_QUERY);
+        waitFor("剧集页未正确解析四种官方形状", () -> results().getChildCount() == 4
+                && "找到 4 部".contentEquals(((TextView) field(SearchActivity.class, search, "status")).getText()));
+        String[] titles = {"数组作品", "对象作品", "嵌套作品", "高亮作品"};
+        for (int index = 0; index < titles.length; index++) {
+            final int position = index;
+            assertEquals(titles[index], main(() -> results().getChildAt(position).getContentDescription().toString()));
+        }
+        assertTrue(main(() -> results().getChildAt(0).hasFocus()));
+        assertEquals(1, search.totalRequests.get());
+    }
+
+    public void testMalformedSuccessOffersRetryInsteadOfClaimingNoResults() throws Exception {
+        search = (SearchFixtureActivity) open(SearchFixtureActivity.class);
+        for (String query : new String[]{SearchFixtureActivity.MISSING_TABS_QUERY,
+                SearchFixtureActivity.WRONG_TAB_QUERY, SearchFixtureActivity.BROKEN_ROWS_QUERY}) {
+            submit(query);
+            waitFor("损坏响应被当成正常空结果", () -> results().getChildCount() == 1
+                    && "搜索暂时失败".contentEquals(((TextView) field(SearchActivity.class, search, "status")).getText()));
+            assertEquals("重试搜索", main(() -> ((TextView) results().getChildAt(0)).getText().toString()));
+            assertTrue(main(() -> results().getChildAt(0).hasFocus()));
+        }
+    }
+
+    public void testMalformedNeighborDoesNotHideThePlayableResult() throws Exception {
+        search = (SearchFixtureActivity) open(SearchFixtureActivity.class);
+        submit(SearchFixtureActivity.PARTIAL_QUERY);
+        waitFor("损坏邻行导致可用剧集丢失", () -> results().getChildCount() == 1
+                && SearchFixtureActivity.RESULT_TITLE.contentEquals(results().getChildAt(0).getContentDescription()));
+        assertEquals("找到 1 部", status());
+        assertTrue(main(() -> results().getChildAt(0).hasFocus()));
+    }
+
+    public void testWebsiteResultsRemainSelectableAndShowTheirBoundedSource() throws Exception {
+        search = (SearchFixtureActivity) open(SearchFixtureActivity.class);
+        submit(SearchFixtureActivity.WEBSITE_QUERY);
+        waitFor("官网降级没有呈现可选作品与来源", () -> results().getChildCount() == 1
+                && results().getChildAt(0).hasFocus()
+                && ((TextView) field(SearchActivity.class, search, "status")).getText().toString().contains("官网结果"));
+        assertTrue(status().startsWith("找到 1 部"));
+        assertTrue(status().contains("最多展示 10 部"));
+        assertEquals(SearchFixtureActivity.RESULT_TITLE,
+                main(() -> results().getChildAt(0).getContentDescription().toString()));
+    }
+
+    public void testWebsiteSuggestionResultsShowExactSourceAndEightLimit() throws Exception {
+        search = (SearchFixtureActivity) open(SearchFixtureActivity.class);
+        submit(SearchFixtureActivity.WEBSITE_SUGGESTION_QUERY);
+        waitFor("官网建议没有可选作品", () -> results().getChildCount() == 1
+                && results().getChildAt(0).hasFocus());
+        assertTrue("Website suggestions must be labelled distinctly", status().contains("官网建议"));
+        assertTrue(status().contains("最多展示 8 部"));
+        assertFalse(status().contains("10 部"));
+        assertEquals(SearchFixtureActivity.RESULT_TITLE,
+                main(() -> results().getChildAt(0).getContentDescription().toString()));
+    }
+
+    public void testBlankQueryDoesNotSendAndNumericQueryWorks() throws Exception {
+        search = (SearchFixtureActivity) open(SearchFixtureActivity.class);
+        submit("   ");
+        getInstrumentation().waitForIdleSync();
+        assertEquals(0, search.totalRequests.get());
+        assertEquals(0, (int) main(() -> results().getChildCount()));
+        submit(SearchFixtureActivity.NUMERIC_QUERY);
+        waitFor("数字关键词未返回受控剧集", () -> results().getChildCount() == 1
+                && SearchFixtureActivity.RESULT_TITLE.contentEquals(results().getChildAt(0).getContentDescription()));
+        assertEquals(1, search.totalRequests.get());
+    }
+
+    public void testRestrictedSearchShowsFixedCodeAndOnlyRetriesOnUserAction() throws Exception {
+        search = (SearchFixtureActivity) open(SearchFixtureActivity.class);
+        submit(SearchFixtureActivity.FAST_QUERY);
+        waitFor("受限前的成功结果未显示", () -> results().getChildCount() == 1
+                && SearchFixtureActivity.RESULT_TITLE.contentEquals(results().getChildAt(0).getContentDescription()));
+        submit(SearchFixtureActivity.RESTRICTED_QUERY);
+        waitFor("受限响应未完成", () -> results().getChildCount() == 1
+                && results().getChildAt(0) instanceof TextView
+                && "重试搜索".contentEquals(((TextView) results().getChildAt(0)).getText()));
+        assertEquals("搜索请求暂时受限（101144），请稍后重试", status());
+        assertTrue(main(() -> results().getChildAt(0).hasFocus()));
+        assertEquals(1, search.restrictedRequests.get());
+        assertEquals(2, search.totalRequests.get());
+        assertFalse(status().contains("fixture-upstream-sensitive"));
+        assertTrue(main(() -> results().getChildAt(0).performClick()));
+        waitFor("手动原词重试未返回作品", () -> results().getChildCount() == 1
+                && SearchFixtureActivity.RESULT_TITLE.contentEquals(results().getChildAt(0).getContentDescription()));
+        assertEquals(SearchFixtureActivity.RESTRICTED_QUERY, main(() -> input().getText().toString()));
+        assertEquals(2, search.restrictedRequests.get());
+        assertEquals(3, search.totalRequests.get());
     }
 
     public void testDelayedResultsRespectUserFocus() throws Exception {

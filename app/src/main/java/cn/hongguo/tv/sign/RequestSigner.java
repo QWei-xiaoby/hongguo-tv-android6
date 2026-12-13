@@ -21,16 +21,37 @@ public final class RequestSigner {
     private static long manager;
     private static boolean initialized;
     private static boolean failed;
+    private static String initializedContext = "";
     private final Context context;
     private static String lastFailure = "";
+    private static String initializationStage = "NOT_STARTED";
+    private static boolean afterLoadHttpManager;
+    private static boolean afterEnvironmentHttpManager;
+    private static boolean afterSdkHttpManager;
+    private static boolean environmentCompleted;
+    private static boolean sdkInitializeAccepted;
     private static final String HEADER_PATTERN="X-(Argus|Gorgon|Helios|Khronos|Ladon|Medusa)";
 
     public RequestSigner(Context context){this.context=context.getApplicationContext();}
     public static synchronized void bind(Context context){application=context.getApplicationContext();}
     public static synchronized boolean isReady(){return loaded && hasUsableManager(initialized,manager,MS.sHttpManager);}
     public static synchronized String failureReason(){return failed?lastFailure:"";}
+    public static synchronized String initializationStage(){return initializationStage;}
+    public static synchronized Map<String,Boolean> initializationFlags(){
+        Map<String,Boolean> flags=new LinkedHashMap<>();
+        flags.put("afterLoadHttpManager",afterLoadHttpManager);
+        flags.put("afterEnvironmentHttpManager",afterEnvironmentHttpManager);
+        flags.put("afterSdkHttpManager",afterSdkHttpManager);
+        flags.put("environmentCompleted",environmentCompleted);
+        flags.put("sdkInitializeAccepted",sdkInitializeAccepted);
+        flags.put("nativeLoaded",loaded);
+        flags.put("sdkInitialized",initialized);
+        flags.put("httpManagerPresent",MS.sHttpManager!=0L);
+        return flags;
+    }
     static boolean hasUsableManager(boolean sdkInitialized,long fallbackManager,long httpManager) {
-        return sdkInitialized && (fallbackManager!=0L || httpManager!=0L);
+        // 33554438 is the feature-hash ABI, not an alternative HTTP-header ABI.
+        return sdkInitialized && httpManager!=0L;
     }
 
     /** Fixed diagnostic codes and messages only; request bytes and native exception text never escape. */
@@ -62,28 +83,29 @@ public final class RequestSigner {
         return sign(url,headers,null);
     }
     public Map<String,String> sign(String url,Map<String,String> headers,byte[] body)throws IOException{
+        return sign(url, headers, body, null);
+    }
+    /** A form request can pin the same tuple as its body even when the URL omits it. */
+    public Map<String,String> sign(String url,Map<String,String> headers,byte[] body,String[] requestIdentity)throws IOException{
+        // Identity initialization validates through this signer too. Never wait
+        // for that future while holding the native dispatch monitor.
+        String[] frozenIdentity=resolveRequestIdentity(url,requestIdentity);
         synchronized(RequestSigner.class){
             try{
-                initialize(url);
+                initialize(url, frozenIdentity);
                 long httpManager=MS.sHttpManager;
-                Object result;
-                if(httpManager!=0L){
-                    // Header-ABI security call: the SDK receives the request URL
-                    // plus every header that participates in the signature as a
-                    // flat name/value String[] (the SDK adds its own X-* values).
-                    String[][] built=headerPairs(headers);
-                    result=ms.bd.c.m.a(50331649,0,httpManager,url,built[1]);
-                }else{
-                    // Fallback for SDK builds without the manager callback.
-                    result=ms.bd.c.m.a(33554438,0,manager,url,body);
-                }
+                if(httpManager==0L)throw new SigningException("INITIALIZE");
+                String[][] built=headerPairs(headers);
+                Object result=ms.bd.c.m.a(50331649,0,httpManager,url,built[1]);
                 if(!(result instanceof String[]))throw new SigningException("SIGN");
                 String[] pairs=(String[])result;
+                if((pairs.length&1)!=0)throw new SigningException("SIGN");
                 Map<String,String> output=new LinkedHashMap<>();
                 for(int i=0;i+1<pairs.length;i+=2){
                     String name=pairs[i],value=pairs[i+1];
-                    if(name!=null && name.matches(HEADER_PATTERN) && value!=null && !value.isEmpty()
-                        && value.indexOf('\r')<0 && value.indexOf('\n')<0)output.put(name,value);
+                    String canonical=canonicalSecurityHeader(name);
+                    if(canonical!=null && value!=null && !value.isEmpty()
+                        && value.indexOf('\r')<0 && value.indexOf('\n')<0)output.put(canonical,value);
                 }
                 if(!output.containsKey("X-Argus")||!output.containsKey("X-Gorgon")||!output.containsKey("X-Khronos"))
                     throw new SigningException("SIGN");
@@ -92,6 +114,31 @@ public final class RequestSigner {
             }catch(SigningException error){failed=true;lastFailure=error.getMessage();throw error;}
             catch(Throwable error){failed=true;lastFailure="内容验证暂不可用";throw new SigningException("SIGN");}
         }
+    }
+
+    private String[] resolveRequestIdentity(String url,String[] pinned)throws IOException {
+        if(url==null)throw new SigningException("REQUEST");
+        Uri uri=Uri.parse(url);
+        String did=uri.getQueryParameter("device_id");
+        String iid=uri.getQueryParameter("iid");
+        String cdid=uri.getQueryParameter("cdid");
+        if(did!=null&&!did.isEmpty()&&iid!=null&&!iid.isEmpty())
+            return new String[]{did,iid,cdid==null?"":cdid};
+        if(pinned!=null){
+            if(pinned.length<3||pinned[0]==null||pinned[1]==null||pinned[2]==null
+                    ||pinned[0].isEmpty()||pinned[1].isEmpty())throw new SigningException("REQUEST");
+            return pinned.clone();
+        }
+        Context ctx=application!=null?application:context;
+        if(ctx==null)throw new SigningException("CONTEXT");
+        return DeviceIdentity.awaitReady(ctx);
+    }
+
+    static String canonicalSecurityHeader(String name) {
+        if(name==null)return null;
+        for(String suffix:new String[]{"Argus","Gorgon","Helios","Khronos","Ladon","Medusa"})
+            if(("X-"+suffix).equalsIgnoreCase(name))return "X-"+suffix;
+        return null;
     }
 
     private static final java.util.Set<String> SDK_HEADERS=new java.util.HashSet<>(java.util.Arrays.asList(
@@ -118,21 +165,30 @@ public final class RequestSigner {
         return new String[][]{{"count",String.valueOf(clean.size())},pairs};
     }
 
-    private void initialize(String url)throws Exception{
+    private void initialize(String url,String[] pinnedIdentity)throws Exception{
         Context ctx=application!=null?application:context;
         if(ctx==null)throw new SigningException("CONTEXT");
         Uri uri=Uri.parse(url);
         String version=uri.getQueryParameter("version_name");
         String code=uri.getQueryParameter("version_code");
-        MS.sVersion=version==null?"7.4.3.32":version;
-        try{MS.sVersionCode=code==null?74332:Integer.parseInt(code);}catch(NumberFormatException error){MS.sVersionCode=74332;}
+        String aid=uri.getQueryParameter("aid");
+        String[] device=pinnedIdentity;
+        if(device==null)throw new SigningException("REQUEST");
+        if(device.length<3 || device[0].isEmpty() || device[1].isEmpty())throw new SigningException("REQUEST");
+        MS.sVersion=version==null?"7.4.7.32":version;
+        try{MS.sVersionCode=code==null?74732:Integer.parseInt(code);}catch(NumberFormatException error){MS.sVersionCode=74732;}
+        String requestContext=contextKey(aid==null?"8662":aid,device,MS.sVersion,MS.sVersionCode);
+        File privateContext=new File(new File(ctx.getFilesDir(),"signer-contexts"),requestContext);
+        if(!privateContext.isDirectory()&&!privateContext.mkdirs())throw new SigningException("CONTEXT");
+        // JNI_OnLoad can ask for its files directory before SDK init runs.
+        MS.sFilesDir=privateContext.getAbsolutePath();
         if(!loaded){
+            initializationStage="LOAD";
             File library=new File(ctx.getApplicationInfo().nativeLibraryDir,"libhongguo_signer.so");
             // Device capabilities can list both ARM ABIs. Only the current process
             // determines which extracted library and integrity hash Android selected.
             boolean process64Bit=Process.is64Bit();
             NativeSignerLibrary.verify(library,process64Bit);
-            MS.sFilesDir=ctx.getFilesDir().getAbsolutePath();
             MS.sContext=ctx;
             // 32 位签名 so 依赖系统 libstdc++；libc++_shared 只在 64 位包内。
             try {
@@ -143,8 +199,13 @@ public final class RequestSigner {
             }
             loaded=true;
         }
-        if(hasUsableManager(initialized,manager,MS.sHttpManager))return;
+        afterLoadHttpManager=MS.sHttpManager!=0L;
+        if(requestContext.equals(initializedContext) && hasUsableManager(initialized,manager,MS.sHttpManager))return;
         initialized=false;manager=0L;
+        initializedContext="";
+        environmentCompleted=false;sdkInitializeAccepted=false;
+        afterEnvironmentHttpManager=false;afterSdkHttpManager=false;
+        initializationStage="CONFIG";
         byte[] metadata;
         try(InputStream stream=new InflaterInputStream(ctx.getAssets().open("sdk-metadata.bin"))){
             ByteArrayOutputStream output=new ByteArrayOutputStream();byte[] block=new byte[2048];int count;
@@ -155,23 +216,46 @@ public final class RequestSigner {
         }
         try {
             JSONArray config=new JSONArray(new String(metadata,"UTF-8"));
-            String[] device=DeviceIdentity.load(ctx);
+            if(aid!=null&&!aid.equals(config.optString(0)))throw new SigningException("CONFIG");
             config.put(6,device[0]);config.put(8,device[1]);config.put(13,device[0]);
             // A failed previous initialization must not lend a stale callback
             // handle to this attempt. The SDK reports the new handle during init.
             MS.sHttpManager=0L;
+            initializationStage="ENVIRONMENT";
             ms.bd.c.m.a(16777219,0,0L,null,ctx);
+            environmentCompleted=true;
+            afterEnvironmentHttpManager=MS.sHttpManager!=0L;
+            initializationStage="SDK";
             if(!Boolean.TRUE.equals(ms.bd.c.m.a(67108865,0,0L,config.toString(),null)))
                 throw new SigningException("INITIALIZE");
+            sdkInitializeAccepted=true;
+            afterSdkHttpManager=MS.sHttpManager!=0L;
+            initializationStage="MANAGER";
             Object id=ms.bd.c.m.a(67108866,0,0L,null,null);
             long fallbackManager=id instanceof Long?((Long)id).longValue():0L;
             // ARM32 SDKs provide the HTTP manager callback but return null for
             // this optional fallback-manager operation. The signing path above
             // already uses that callback; requiring both handles rejects a ready SDK.
-            if(!hasUsableManager(true,fallbackManager,MS.sHttpManager))throw new SigningException("INITIALIZE");
-            manager=fallbackManager;initialized=true;failed=false;lastFailure="";
+            if(!hasUsableManager(true,fallbackManager,MS.sHttpManager)){
+                initializationStage="HTTP_CALLBACK_MISSING";
+                throw new SigningException("INITIALIZE");
+            }
+            manager=fallbackManager;initialized=true;initializedContext=requestContext;failed=false;lastFailure="";
+            initializationStage="READY";
+        } catch (SigningException failure) {
+            throw failure;
         } catch (Throwable failure) {
             throw new SigningException("INITIALIZE");
         }
+    }
+
+    /** An opaque directory key, never a printable device identity. */
+    static String contextKey(String aid,String[] tuple,String version,int code)throws Exception {
+        if(tuple==null||tuple.length<3)throw new IllegalArgumentException("Invalid signing context");
+        String value=aid+"\u0000"+tuple[0]+"\u0000"+tuple[1]+"\u0000"+tuple[2]+"\u0000"+version+"\u0000"+code;
+        byte[] bytes=java.security.MessageDigest.getInstance("SHA-256").digest(value.getBytes("UTF-8"));
+        StringBuilder out=new StringBuilder(64);
+        for(byte item:bytes)out.append(String.format(java.util.Locale.ROOT,"%02x",item&255));
+        return out.toString();
     }
 }

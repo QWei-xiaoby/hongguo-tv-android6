@@ -50,6 +50,9 @@ public class RankingsDeviceTest extends InstrumentationTestCase {
 
     public void testDenseGridShowsTwelveAndRemoteReachesAllFifty() {
         open(50);
+        waitFor("榜单卡片没有完成测量", () -> main(() -> results().getChildCount() == 50
+                && results().getChildAt(0).getHeight() > 0));
+        reportViewport();
         waitFor("首屏没有完整显示 12 部作品", () -> main(() -> {
             int visible = 0; Rect bounds = new Rect();
             for (int i = 0; i < results().getChildCount(); i++) {
@@ -84,6 +87,35 @@ public class RankingsDeviceTest extends InstrumentationTestCase {
         waitFor("榜单选择向上没有回到当前分类", () -> focusIs("rank-category:series"));
         getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT);
         waitFor("分类向左不能到返回按钮", () -> focusIs("rank-back"));
+    }
+
+    /** Geometry only: no account state, network response or content text is reported. */
+    private void reportViewport() {
+        android.os.Bundle geometry = main(() -> {
+            android.os.Bundle output = new android.os.Bundle();
+            android.util.DisplayMetrics metrics = rankings.getResources().getDisplayMetrics();
+            output.putString("rankGridProbe", "viewport-v1");
+            output.putString("displayPixels", metrics.widthPixels + "x" + metrics.heightPixels);
+            output.putFloat("density", metrics.density);
+            output.putFloat("fontScale", rankings.getResources().getConfiguration().fontScale);
+            View scroll = (View) field("resultsScroll");
+            output.putString("viewportPixels", scroll.getWidth() + "x" + scroll.getHeight());
+            output.putString("gridPixels", results().getWidth() + "x" + results().getHeight());
+            StringBuilder firstTwelve = new StringBuilder();
+            for (int index = 0; index < Math.min(12, results().getChildCount()); index++) {
+                View card = results().getChildAt(index);
+                Rect visible = new Rect();
+                boolean shown = card.getGlobalVisibleRect(visible);
+                if (index > 0) firstTwelve.append(';');
+                firstTwelve.append(index).append(':').append(card.getLeft()).append(',')
+                        .append(card.getTop()).append(',').append(card.getWidth()).append(',')
+                        .append(card.getHeight()).append('/').append(shown ? visible.width() : 0)
+                        .append(',').append(shown ? visible.height() : 0);
+            }
+            output.putString("firstTwelveCardGeometry", firstTwelve.toString());
+            return output;
+        });
+        getInstrumentation().sendStatus(2, geometry);
     }
 
     private boolean textFits(View view) {

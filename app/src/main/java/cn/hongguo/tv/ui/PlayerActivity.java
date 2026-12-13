@@ -474,16 +474,24 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
     }
 
     protected TrackPicker.Track episodeTrack(String vid, int cap) throws Exception {
-        JSONObject model = Api.findVideoModel(api.videoModel(vid), vid);
+        JSONObject model = Api.findVideoModel(episodeVideoModel(vid), vid);
         if (model == null) throw new java.io.IOException("取流失败");
         try { return TrackPicker.pick(model, cap); }
         catch (TrackPicker.NoDecodableTrackException noTrack) {
-            JSONObject compatible = api.compatibleVideoModel(model, vid);
+            JSONObject compatible = compatibleEpisodeVideoModel(model, vid);
             JSONObject fallback = compatible == null ? null : Api.findVideoModel(compatible, vid);
             if (fallback == null) fallback = compatible;
             if (fallback == null) throw noTrack;
             return TrackPicker.pick(fallback, cap);
         }
+    }
+
+    protected JSONObject episodeVideoModel(String vid) throws Exception { return api.videoModel(vid); }
+    protected JSONObject compatibleEpisodeVideoModel(JSONObject model, String vid) throws Exception {
+        return api.compatibleVideoModel(model, vid);
+    }
+    protected JSONArray seasonEpisodes(String sid) throws Exception {
+        return Api.parseEpisodes(api.episodes(sid), sid);
     }
 
     private void loadEpisode(EpisodeLoad job) {
@@ -863,7 +871,8 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
 
     private void updateSeasonLabel() {
         if (seasonsView != null) seasonsView.setText(overviewBusy ? "全部季 · 查询中"
-                : !overviewError.isEmpty() ? "全部季 · 重试" : "全部季");
+                : !overviewError.isEmpty() ? "全部季 · 重试"
+                : seasonOverview != null && !seasonOverview.complete ? "已找到 " + seasonOverview.items.size() + " 季 · 刷新" : "全部季");
     }
 
     private void checkSeasonTail() {
@@ -916,7 +925,8 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
         if (!foreground || !playbackUiActive()) return;
         showOverlay();
         if (seasonPicker != null && seasonPicker.isShowing()) return;
-        loadSeasonOverview(!overviewError.isEmpty(), true);
+        // Opening a partial result explicitly refreshes both repository and Activity-local snapshots.
+        loadSeasonOverview(!overviewError.isEmpty() || seasonOverview != null && !seasonOverview.complete, true);
     }
 
     private void displaySeasonPicker() {
@@ -933,7 +943,7 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
                     + season.series.episodeCount + " 集" + (current ? " · 正在播放" : "");
         }
         android.app.AlertDialog.Builder builder = new android.app.AlertDialog.Builder(this)
-                .setTitle("全部季")
+                .setTitle(seasonOverview.complete ? "全部季" : "已找到 " + items.size() + " 季 · 可刷新")
                 .setSingleChoiceItems(labels, selected, (dialog, which) -> {
                     dialog.dismiss();
                     selectSeason(items.get(which));
@@ -990,7 +1000,7 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
         seasonPreparation = cancellation;
         new Thread(() -> {
             try {
-                JSONArray json = Api.parseEpisodes(api.episodes(season.series.seriesId), season.series.seriesId);
+                JSONArray json = seasonEpisodes(season.series.seriesId);
                 List<Ep> targetEpisodes = readEpisodes(json.toString());
                 if (targetEpisodes.isEmpty()) throw new java.io.IOException("下一季暂无可播放集数");
                 if (!seasonPlayback.isCurrent(ticket)) return;
@@ -998,9 +1008,7 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
                 for (int i = 0; i < targetEpisodes.size(); i++)
                     if (targetEpisodes.get(i).num == season.firstEpisode) { first = i; break; }
                 Ep episode = targetEpisodes.get(first);
-                JSONObject model = Api.findVideoModel(api.videoModel(episode.vid), episode.vid);
-                if (model == null) throw new java.io.IOException("下一季取流失败");
-                TrackPicker.Track track = TrackPicker.pick(model, cap);
+                TrackPicker.Track track = episodeTrack(episode.vid, cap);
                 SeasonTarget target = new SeasonTarget();
                 target.season = season; target.episodes = targetEpisodes; target.definition = track.definition;
                 target.cap = cap; target.firstIndex = first;
@@ -1027,7 +1035,11 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
                             });
                         }
                         @Override public void onError(String message) { seasonTargetFailed(ticket, manual, season); }
-                    }, () -> TrackPicker.pick(Api.findVideoModel(api.videoModel(episode.vid),episode.vid),cap));
+                    }, () -> {
+                        TrackPicker.Track fresh = episodeTrack(episode.vid, cap);
+                        target.definition = fresh.definition;
+                        return fresh;
+                    });
                 }
             } catch (Exception error) { seasonTargetFailed(ticket, manual, season); }
         }, manual ? "season-switch" : "season-prefetch").start();
@@ -1055,8 +1067,9 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
             setStatus(overviewError.isEmpty() ? "本季播放完毕 · 正在查找下一季…" : overviewError);
             if (overviewError.isEmpty()) loadSeasonOverview(false, false);
         } else if (seasonOverview.next == null) {
-            seasonPlayback.consumed();
-            setStatus("全部季已播放完毕");
+            if (seasonOverview.complete) seasonPlayback.consumed();
+            setStatus(seasonOverview.complete ? "本季播放完毕 · 暂未发现下一季"
+                    : "本季播放完毕 · 下一季尚未确认，可刷新季信息");
             showOverlay();
         } else if (!nextError.isEmpty()) {
             setStatus(nextError);

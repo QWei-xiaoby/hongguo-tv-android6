@@ -1,5 +1,8 @@
 package cn.hongguo.tv.media;
 
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.os.Build;
 import android.util.Log;
 
 import java.io.File;
@@ -8,6 +11,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.ByteBuffer;
 
 import cn.hongguo.tv.cache.MediaCache;
 
@@ -88,17 +92,55 @@ public final class EpisodePreparer {
         try {
             cancellation.bindWorker();
             if (plain.isFile() && plain.length() > 0) {
-                l.onProgress("已缓存", 100);
-                cancellation.check();
-                l.onDone(plain);
+                if (readableVideo(plain, cancellation)) {
+                    l.onProgress("已缓存", 100);
+                    cancellation.check();
+                    l.onDone(plain);
+                    return;
+                }
+                // A nonempty file can still be an interrupted or corrupt old cache.
+                // Do not make every later retry return the same unplayable bytes.
+                if (!plain.delete()) throw new java.io.IOException("无法替换损坏的视频缓存");
+            }
+            byte[] key = encrypted ? Spade.contentKey(spadeA) : null;
+            cancellation.check();
+            if (encrypted && key == null) {
+                l.onError("密钥解析失败");
                 return;
             }
             l.onProgress("下载中", 0);
             long total = 0;
             for (String url : urls) {
                 cancellation.check();
-                try { total = download(url, cipher, pct -> l.onProgress("下载中", pct), cancellation); if (total>0) break; }
-                catch (Exception error) { cancellation.check(); cipher.delete(); }
+                boolean candidateReady = false;
+                try {
+                    long downloaded = download(url, cipher, pct -> l.onProgress("下载中", pct), cancellation);
+                    cancellation.check();
+                    if (downloaded <= 0) continue;
+                    if (encrypted) {
+                        l.onProgress("解密中", 90);
+                        Decryptor.Result result = Decryptor.decrypt(cipher, staged, key, cancellation);
+                        cancellation.check();
+                        if (result.videoSamples <= 0) throw new java.io.IOException("解密后无视频");
+                        Log.i(TAG, "解密完成 视频=" + result.videoSamples + " 音频=" + result.audioSamples);
+                    } else if (!cipher.renameTo(staged)) {
+                        copy(cipher, staged, cancellation);
+                    }
+                    // HTTP 200 can contain an error page on either clear or CENC
+                    // routes. Accept a candidate only after complete preparation,
+                    // then inspect its clear video so older TVs never need to parse
+                    // the encrypted container merely to choose a backup CDN.
+                    if (!readableVideo(staged, cancellation)) throw new java.io.IOException("片源无有效视频");
+                    cancellation.check();
+                    total = downloaded;
+                    candidateReady = true;
+                    break;
+                } catch (Exception error) {
+                    cancellation.check();
+                } finally {
+                    cipher.delete();
+                    if (!candidateReady) staged.delete();
+                }
             }
             cancellation.check();
             Log.i(TAG, "下载完成 " + total / 1024 + "KB");
@@ -107,31 +149,6 @@ public final class EpisodePreparer {
                 return;
             }
 
-            if (!encrypted) {
-                if (!cipher.renameTo(staged)) {
-                    copy(cipher, staged, cancellation);
-                }
-                cancellation.check();
-                publish(staged, plain, cancellation);
-                cancellation.check();
-                l.onDone(plain);
-                return;
-            }
-
-            l.onProgress("解密中", 90);
-            byte[] key = Spade.contentKey(spadeA);
-            cancellation.check();
-            if (key == null) {
-                l.onError("密钥解析失败");
-                return;
-            }
-            Decryptor.Result r = Decryptor.decrypt(cipher, staged, key, cancellation);
-            cancellation.check();
-            Log.i(TAG, "解密完成 视频=" + r.videoSamples + " 音频=" + r.audioSamples);
-            if (r.videoSamples <= 0) {
-                l.onError("解密后无视频");
-                return;
-            }
             publish(staged, plain, cancellation);
             l.onProgress("就绪", 100);
             cancellation.check();
@@ -151,6 +168,48 @@ public final class EpisodePreparer {
     private static void publish(File staged, File plain, PreparationCancellation cancellation) throws Exception {
         cancellation.check();
         if (!staged.renameTo(plain)) throw new java.io.IOException("缓存提交失败");
+    }
+
+    /** Parse a video track and read one encoded sample; no decoder or playback is started. */
+    private static boolean readableVideo(File file, PreparationCancellation cancellation) throws Exception {
+        cancellation.check();
+        MediaExtractor extractor = new MediaExtractor();
+        try {
+            extractor.setDataSource(file.getAbsolutePath());
+            for (int track = 0; track < extractor.getTrackCount(); track++) {
+                cancellation.check();
+                MediaFormat format = extractor.getTrackFormat(track);
+                String mime = format.getString(MediaFormat.KEY_MIME);
+                if (mime == null || !mime.startsWith("video/")) continue;
+                extractor.selectTrack(track);
+                if (extractor.getSampleTrackIndex() < 0) return false;
+                // TrackPicker bounds complete episodes to 32 MiB. Use the exact
+                // sample length where available; on older TVs grow a small buffer
+                // only if the vendor extractor needs more room for the first sample.
+                int limit = (int) Math.min(file.length(), 32L * 1024 * 1024);
+                if (limit <= 0) return false;
+                long sampleSize = Build.VERSION.SDK_INT >= 28 ? extractor.getSampleSize() : -1;
+                if (sampleSize > limit) return false;
+                int capacity = sampleSize > 0 ? (int) sampleSize : Math.min(limit, 256 * 1024);
+                while (true) {
+                    cancellation.check();
+                    try {
+                        if (extractor.readSampleData(ByteBuffer.allocate(capacity), 0) > 0) return true;
+                    } catch (RuntimeException insufficientBuffer) {
+                        // Some older extractors throw instead of returning -1 when
+                        // the buffer is smaller than a legitimate keyframe.
+                    }
+                    if (sampleSize > 0 || capacity >= limit) return false;
+                    capacity = Math.min(limit, capacity * 2);
+                }
+            }
+            return false;
+        } catch (Exception malformed) {
+            cancellation.check();
+            return false;
+        } finally {
+            extractor.release();
+        }
     }
 
     private interface Pct {

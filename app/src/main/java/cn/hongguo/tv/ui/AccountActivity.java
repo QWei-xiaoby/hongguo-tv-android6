@@ -591,7 +591,7 @@ public class AccountActivity extends TvActivity {
         row2.addView(codeInput, clp);
         loginFields.addView(row2);
         loginBtn = formAction("登录", this::doLogin, true);
-        loginFields.addView(loginBtn, formRowLayout(44, 8));
+        loginFields.addView(loginBtn, formRowLayout(44, compactLogin ? 4 : 8));
 
         // 内置数字面板：右侧三列数字盘。
         buildKeypad();
@@ -600,7 +600,7 @@ public class AccountActivity extends TvActivity {
         hint.setText("上下切换步骤，向右进入数字盘；按返回收起。");
         hint.setTextColor(0xFF7A7A7A);
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        hint.setPadding(dp(2), dp(8), 0, 0);
+        hint.setPadding(dp(2), dp(compactLogin ? 4 : 8), 0, 0);
         loginFields.addView(hint);
 
         // 手动打开键盘的入口。
@@ -613,7 +613,7 @@ public class AccountActivity extends TvActivity {
         openKeypad.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         LinearLayout.LayoutParams okp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        okp.setMargins(0, dp(10), 0, 0);
+        okp.setMargins(0, dp(compactLogin ? 2 : 10), 0, 0);
         okp.height=dp(32);
         loginFields.addView(openKeypad, okp);
 
@@ -627,7 +627,7 @@ public class AccountActivity extends TvActivity {
         importBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         LinearLayout.LayoutParams ibp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ibp.setMargins(0, dp(6), 0, 0);
+        ibp.setMargins(0, dp(compactLogin ? 2 : 6), 0, 0);
         ibp.height=dp(32);
         loginFields.addView(importBtn, ibp);
     }

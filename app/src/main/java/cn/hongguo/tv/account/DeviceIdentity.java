@@ -2,122 +2,188 @@ package cn.hongguo.tv.account;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.util.Log;
+import android.os.Looper;
+import java.io.File;
+import java.io.IOException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
-import org.json.JSONObject;
-
-import java.io.InputStream;
-import java.util.UUID;
-
-/**
- * 设备身份：device_id / iid / cdid + 两个会话 id。
- *
- * 为什么不能用随机值：护照（登录）接口对 device_id 和 iid **两个字段一起**
- * 校验，随机值直接 403 且响应体为空（界面只能看到「非 JSON 响应」，
- * 完全看不出原因）。实测逐字段替换：两个都换成已注册的才 200，只换一个仍 403。
- *
- * 内容接口（搜索/取流/播放）不校验这些，所以未登录也能正常浏览 ——
- * 这也是为什么设备身份问题只在登录时暴露。
- *
- * 身份来源：随包的 assets/device.json（桌面包里的 device-bundled.json），
- * 首次启动写入 SharedPreferences 固定下来。会话 id 每次请求必须一致
- * （真机就是这样），所以也要持久化，不能每次现生成。
- */
+/** Per-installation identity; candidates are not published before validation and commit. */
 public final class DeviceIdentity {
-
-    private static final String TAG = "HgDevice";
     private static final String PREFS = "hg_device";
-    private static final String ASSET = "device.json";
+    private static final String STATE_FILE = "installation-identity-v1.json";
+    private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "hg-installation-identity");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private static volatile Published published;
+    private static volatile FutureTask<Void> attempt;
+    private static volatile String diagnostic = "NOT_STARTED";
 
-    private static final String K_DEVICE_ID = "device_id";
-    private static final String K_IID = "iid";
-    private static final String K_CDID = "cdid";
-    private static final String K_NORMAL_SID = "normal_session_id";
-    private static final String K_COLD_SID = "cold_start_session_id";
+    private DeviceIdentity() { }
 
-    /** 与桌面端 device-bundled.json 一致的兜底（服务端已注册过）。 */
-    private static final String FALLBACK_DEVICE_ID = "1483706410468393";
-    private static final String FALLBACK_IID = "1483706410472489";
-    private static final String FALLBACK_CDID = "e6225c85-a5d9-420c-8a4f-44ae89f87f3e";
-    private static final String FALLBACK_NORMAL_SID =
-            "ebace151-7172-44b2-a697-2d4b41920a2b#1";
-    private static final String FALLBACK_COLD_SID =
-            "c42e9173-aeb8-487e-bcfc-4b9f840a9ed4";
-
-    private DeviceIdentity() {
+    /** Starts at most one attempt in this process. Never blocks the main thread. */
+    public static synchronized void begin(Context context) {
+        if (attempt != null) return;
+        final Context application = context.getApplicationContext();
+        diagnostic = "LOADING";
+        attempt = new FutureTask<>(() -> { initialize(application); return null; });
+        WORKER.execute(attempt);
     }
 
-    /**
-     * 返回 {device_id, iid, cdid, normalSessionId, coldStartSessionId}。
-     * 首次调用会把随包身份落到 SharedPreferences，之后一直沿用。
-     */
-    public static String[] load(Context ctx) {
-        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String[] cached = read(sp);
-        if (cached != null) {
-            return cached;
-        }
-        String[] bundled = readAsset(ctx);
-        String[] v = bundled != null ? bundled : new String[]{
-                FALLBACK_DEVICE_ID, FALLBACK_IID, FALLBACK_CDID,
-                FALLBACK_NORMAL_SID, FALLBACK_COLD_SID};
-        // 会话 id 缺失时补一个并固定（同一台设备要稳定，不能每次新生成）
-        if (v[3] == null || v[3].isEmpty()) {
-            v[3] = UUID.randomUUID() + "#1";
-        }
-        if (v[4] == null || v[4].isEmpty()) {
-            v[4] = UUID.randomUUID().toString();
-        }
-        sp.edit()
-                .putString(K_DEVICE_ID, v[0])
-                .putString(K_IID, v[1])
-                .putString(K_CDID, v[2])
-                .putString(K_NORMAL_SID, v[3])
-                .putString(K_COLD_SID, v[4])
-                .apply();
-        Log.i(TAG, "设备身份已固定 iid=" + v[1]);
-        return v;
+    /** Compatibility accessor: no I/O, no wait, no network on the caller thread. */
+    public static String[] load(Context context) {
+        begin(context);
+        Published value = published;
+        if (value == null) throw new IllegalStateException("设备身份尚未就绪，请稍后重试");
+        return value.tuple.clone();
     }
 
-    /** 内容接口要用的 iid / cdid（{iid, cdid}）。 */
-    static String[] contentIdentity(Context ctx) {
-        String[] v = load(ctx);
-        return new String[]{v[1], v[2]};
+    /** Waits only on a worker, returning a coherent five-field snapshot. */
+    public static String[] awaitReady(Context context) throws IOException {
+        return awaitSnapshot(context).tuple();
     }
 
-    private static String[] read(SharedPreferences sp) {
-        String dev = sp.getString(K_DEVICE_ID, "");
-        String iid = sp.getString(K_IID, "");
-        String cdid = sp.getString(K_CDID, "");
-        if (dev.isEmpty() || iid.isEmpty() || cdid.isEmpty()) {
-            return null;
-        }
-        return new String[]{dev, iid, cdid,
-                sp.getString(K_NORMAL_SID, ""), sp.getString(K_COLD_SID, "")};
+    /** One publication read binds the tuple and migration flag for a whole request. */
+    public static Snapshot awaitSnapshot(Context context) throws IOException {
+        begin(context);
+        Published value = published;
+        if (value != null) return new Snapshot(value.tuple, value.migrated);
+        if (Looper.myLooper() == Looper.getMainLooper()) throw unavailable("MAIN_THREAD");
+        try { attempt.get(35, TimeUnit.SECONDS); }
+        catch (InterruptedException error) { Thread.currentThread().interrupt(); throw unavailable("INTERRUPTED"); }
+        catch (ExecutionException error) { throw unavailable("INITIALIZE"); }
+        catch (TimeoutException error) { throw unavailable("PENDING"); }
+        value = published;
+        if (value == null) throw unavailable(diagnostic);
+        return new Snapshot(value.tuple, value.migrated);
     }
 
-    /** 读 assets/device.json；字段缺失返回 null。 */
-    private static String[] readAsset(Context ctx) {
-        try (InputStream in = ctx.getAssets().open(ASSET)) {
-            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = in.read(buf)) != -1) {
-                out.write(buf, 0, n);
+    public static boolean isMigrated() {
+        Published value = published;
+        return value != null && value.migrated;
+    }
+
+    /** Fixed stage only; no tuple, account, URL or response material. */
+    public static String status() { return diagnostic; }
+
+    static String[] contentIdentity(Context context) {
+        String[] value = load(context);
+        return new String[]{value[1], value[2]};
+    }
+
+    private static void initialize(Context context) {
+        final String[] registrationFailure = new String[1];
+        try {
+            DeviceIdentityMigration.FileStorage files = new DeviceIdentityMigration.FileStorage(
+                    new File(context.getNoBackupFilesDir(), STATE_FILE));
+            SharedPreferences preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String[] legacy = legacy(preferences);
+            DeviceIdentityMigration.Snapshot initial;
+            try (DeviceIdentityMigration.Lease ignored = files.lock()) { initial = files.load(); }
+            if (initial != null) {
+                if (initial.phase() == DeviceIdentityMigration.Phase.COMMITTED) {
+                    publish(initial.active(), initial.seed(), null, true);
+                    diagnostic = "READY";
+                    return;
+                }
+                if (initial.active() != null) publish(initial.active(), initial.seed(), legacy, false);
             }
-            JSONObject j = new JSONObject(new String(out.toByteArray(), "UTF-8"));
-            String dev = j.optString("device_id", "");
-            String iid = j.optString("iid", "");
-            String cdid = j.optString("cdid", "");
-            if (dev.isEmpty() || iid.isEmpty() || cdid.isEmpty()) {
-                return null;
-            }
-            return new String[]{dev, iid, cdid,
-                    j.optString("normal_session_id", ""),
-                    j.optString("cold_start_session_id", "")};
-        } catch (Exception e) {
-            Log.w(TAG, "读取随包设备身份失败，用内置兜底", e);
-            return null;
+            DeviceIdentityMigration.Identity legacyIdentity = initial == null && legacy != null
+                    ? new DeviceIdentityMigration.Identity(legacy[0], legacy[1], legacy[2]) : null;
+            final String[] legacySnapshot = legacy;
+            DeviceIdentityMigration.Storage storage = new DeviceIdentityMigration.Storage() {
+                @Override public DeviceIdentityMigration.Lease lock() throws IOException { return files.lock(); }
+                @Override public DeviceIdentityMigration.Snapshot load() throws IOException { return files.load(); }
+                @Override public void save(DeviceIdentityMigration.Snapshot state) throws IOException {
+                    files.save(state);
+                    // Only the durable old tuple is exposed before validation.
+                    if (state.phase() != DeviceIdentityMigration.Phase.COMMITTED && state.active() != null)
+                        publish(state.active(), state.seed(), legacySnapshot, false);
+                }
+            };
+            // Unsupported ABIs or a missing/corrupt local library must not
+            // consume the durable registration callback budget.
+            DeviceIdentityMigration.Registrar registrar = DeviceRegistration.isRuntimeAvailable(context)
+                    ? DeviceRegistration.registrar(context) : null;
+            new DeviceIdentityMigration(storage, withDiagnostics(registrar, registrationFailure), candidate -> {
+                diagnostic = "VALIDATING";
+                return cn.hongguo.tv.api.Api.validateIdentity(context, candidate);
+            }).ensureIdentity(legacyIdentity);
+            DeviceIdentityMigration.Snapshot committed;
+            try (DeviceIdentityMigration.Lease ignored = files.lock()) { committed = files.load(); }
+            if (committed == null || committed.phase() != DeviceIdentityMigration.Phase.COMMITTED)
+                throw unavailable("COMMIT");
+            publish(committed.active(), committed.seed(), null, true);
+            diagnostic = "READY";
+        } catch (DeviceIdentityMigration.MigrationException error) {
+            diagnostic = (published == null ? "PENDING_" : "LEGACY_")
+                    + (registrationFailure[0] == null ? error.code() : registrationFailure[0]);
+        } catch (Exception | LinkageError error) {
+            diagnostic = published == null ? "PENDING_STORAGE" : "LEGACY_PENDING";
         }
+    }
+
+    static DeviceIdentityMigration.Registrar withDiagnostics(
+            DeviceIdentityMigration.Registrar registrar, String[] registrationFailure) {
+        // The state machine reserves a durable attempt for every non-null callback.
+        if (registrar == null) return null;
+        return seed -> {
+            diagnostic = "REGISTERING";
+            try { return registrar.register(seed); }
+            catch (DeviceRegistration.RegistrationException error) {
+                registrationFailure[0] = "REGISTER_" + error.code();
+                throw error;
+            }
+        };
+    }
+
+    private static void publish(DeviceIdentityMigration.Identity identity, DeviceIdentityMigration.Seed seed,
+                                String[] old, boolean migrated) {
+        boolean sameOld = old != null && old.length == 5 && old[0].equals(identity.deviceId())
+                && old[1].equals(identity.installId()) && old[2].equals(identity.cdid());
+        String normal = sameOld && session(old[3]) ? old[3] : seed.installationId() + "#1";
+        String cold = sameOld && session(old[4]) ? old[4] : seed.requestId();
+        published = new Published(new String[]{identity.deviceId(), identity.installId(), identity.cdid(), normal, cold}, migrated);
+    }
+
+    private static String[] legacy(SharedPreferences preferences) {
+        String[] tuple = {preferences.getString("device_id", ""), preferences.getString("iid", ""),
+                preferences.getString("cdid", ""), preferences.getString("normal_session_id", ""),
+                preferences.getString("cold_start_session_id", "")};
+        try { new DeviceIdentityMigration.Identity(tuple[0], tuple[1], tuple[2]); }
+        catch (IllegalArgumentException error) { return null; }
+        return tuple;
+    }
+
+    private static boolean session(String value) {
+        return value != null && !value.isEmpty() && value.length() <= 256
+                && value.indexOf('\r') < 0 && value.indexOf('\n') < 0;
+    }
+
+    private static IOException unavailable(String code) { return new IOException("设备身份暂不可用（" + code + "）"); }
+
+    /** Immutable request context; neither its input nor returned arrays can mutate it. */
+    public static final class Snapshot {
+        private final String[] tuple;
+        private final boolean migrated;
+        private Snapshot(String[] tuple, boolean migrated) {
+            this.tuple = tuple.clone();
+            this.migrated = migrated;
+        }
+        public String[] tuple() { return tuple.clone(); }
+        public boolean migrated() { return migrated; }
+        @Override public String toString() { return "IdentitySnapshot[private]"; }
+    }
+
+    private static final class Published {
+        private final String[] tuple;
+        private final boolean migrated;
+        private Published(String[] tuple, boolean migrated) { this.tuple = tuple; this.migrated = migrated; }
     }
 }

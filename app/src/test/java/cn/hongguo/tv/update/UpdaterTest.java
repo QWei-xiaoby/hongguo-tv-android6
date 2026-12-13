@@ -8,6 +8,16 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class UpdaterTest {
+    private static JSONObject validFeed() throws Exception {
+        String version = "1.3.3";
+        JSONObject tv = new JSONObject().put("version", version).put("versionCode", 19)
+                .put("size", 2766619)
+                .put("url", "https://github.com/dddmiku/hongguo-tv/releases/download/v" + version
+                        + "/hongguo-tv-" + version + ".APK")
+                .put("sha256", "b920c40e43e72d4f876af00990353dd4e022e1bc58ebee7a3da8f0cb360665c1");
+        return new JSONObject().put("platforms", new JSONObject().put("android-tv", tv));
+    }
+
     @Test public void readsPublishedTvContractAndIgnoresDesktopVersion() throws Exception {
         JSONObject tv = new JSONObject().put("version", "1.3.3").put("versionCode", 19)
                 .put("size", 2766619)
@@ -56,5 +66,42 @@ public class UpdaterTest {
         permitted.set(true);
         assertNull(handoff.resume(null));
         assertEquals(1, attempts.get());
+    }
+
+    @Test public void rejectsMalformedVersionHashSizeAndCodeBeforeOfferingUpdate() throws Exception {
+        Object[][] invalid = {
+                {"version", "../1.3.3"}, {"version", "1.3"}, {"version", "1.3.3-beta"},
+                {"sha256", "not-a-sha256"}, {"sha256", new String(new char[64]).replace('\0', 'z')},
+                {"size", 0}, {"size", -1}, {"size", Updater.MAX_APK_BYTES + 1},
+                {"versionCode", 0}, {"versionCode", -1}
+        };
+        for (Object[] field : invalid) {
+            JSONObject feed = validFeed();
+            feed.getJSONObject("platforms").getJSONObject("android-tv").put((String) field[0], field[1]);
+            assertFalse("Accepted invalid field " + field[0], Updater.parseFeed("1.3.2", feed).ok);
+        }
+    }
+
+    @Test public void rejectsForeignReleaseAssetsAndNonTvManifests() throws Exception {
+        for (String url : new String[]{
+                "http://github.com/dddmiku/hongguo-tv/releases/download/v1.3.3/hongguo-tv-1.3.3.APK",
+                "https://github.com/other/repo/releases/download/v1.3.3/hongguo-tv-1.3.3.APK",
+                "https://github.com/dddmiku/hongguo-tv/releases/download/v1.3.2/hongguo-tv-1.3.2.APK",
+                "https://github.com/dddmiku/hongguo-tv/releases/download/v1.3.3/hongguo-tv-1.3.3.apk"
+        }) {
+            JSONObject feed = validFeed();
+            feed.getJSONObject("platforms").getJSONObject("android-tv").put("url", url);
+            assertFalse(Updater.parseFeed("1.3.2", feed).ok);
+        }
+        assertFalse(Updater.parseFeed("1.3.2", new JSONObject()).ok);
+        JSONObject desktopOnly = new JSONObject().put("platforms", new JSONObject().put("windows", new JSONObject()));
+        assertFalse(Updater.parseFeed("1.3.2", desktopOnly).ok);
+    }
+
+    @Test public void versionComparisonHandlesNumericSegmentsAndQaSuffix() {
+        assertTrue(Updater.compare("1.10.0", "1.9.99") > 0);
+        assertTrue(Updater.compare("2.0.0", "1.99.99") > 0);
+        assertEquals(0, Updater.compare("1.3.15", "1.3.15-qa"));
+        assertTrue(Updater.compare("1.3.14", "1.3.15") < 0);
     }
 }

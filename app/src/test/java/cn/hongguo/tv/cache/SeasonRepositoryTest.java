@@ -1,6 +1,7 @@
 package cn.hongguo.tv.cache;
 
 import cn.hongguo.tv.api.Api;
+import cn.hongguo.tv.api.SeasonDiscovery;
 import cn.hongguo.tv.api.SeasonMatcher;
 import cn.hongguo.tv.api.SeasonMatcher.Metadata;
 
@@ -37,7 +38,8 @@ public class SeasonRepositoryTest {
         final Map<String, Metadata> partialValues = new LinkedHashMap<>();
         final List<List<String>> requestedIds = new ArrayList<>();
         volatile boolean failSearch, missingDetail;
-        volatile String missingSingleId;
+        volatile SeasonDiscovery.Result discovery;
+        volatile String missingSingleId, missingId;
         volatile CountDownLatch started, release;
         String lastQuery = "";
         Fixture(Metadata... items) { for (Metadata item : items) values.put(item.series.seriesId, item); }
@@ -51,6 +53,7 @@ public class SeasonRepositoryTest {
             Map<String, Metadata> out = new LinkedHashMap<>();
             synchronized (requestedIds) { requestedIds.add(new ArrayList<>(ids)); }
             if (!missingDetail) for (String id : ids) {
+                if (id.equals(missingId)) continue;
                 if (ids.size() == 1 && id.equals(missingSingleId)) continue;
                 if (ids.size() > 1 && partialValues.containsKey(id)) out.put(id, partialValues.get(id));
                 else if (values.containsKey(id)) out.put(id, values.get(id));
@@ -63,6 +66,9 @@ public class SeasonRepositoryTest {
             List<Api.Series> out = new ArrayList<>();
             for (Metadata item : values.values()) out.add(SeasonMatcher.copySeries(item.series));
             return out;
+        }
+        @Override public SeasonDiscovery.Result discover(String query) throws IOException {
+            return discovery == null ? SeasonRepository.Source.super.discover(query) : discovery;
         }
     }
     private static SeasonRepository repository(Fixture source, long[] clock, int capacity) {
@@ -196,12 +202,13 @@ public class SeasonRepositoryTest {
         assertNotNull(result.next); assertEquals(NEXT, result.next.series.seriesId);
         assertEquals(3, source.detailCalls.get()); assertEquals(Arrays.asList(NEXT), source.requestedIds.get(2));
     }
-    @Test public void matchingSeasonSupplementFailureIsNotCached() throws Exception {
+    @Test public void matchingSeasonSupplementFailureKeepsCurrentAndCanRefresh() throws Exception {
         Fixture source = partialBatchFixture(); source.missingSingleId = NEXT;
         SeasonRepository repo = repository(source, new long[]{1}, 128);
-        try { repo.overview(CURRENT); fail(); } catch (IOException expected) { }
+        SeasonRepository.Overview partial = repo.overview(CURRENT);
+        assertEquals(Arrays.asList(1), numbers(partial)); assertNull(partial.next);
         source.missingSingleId = null;
-        assertEquals(111, repo.overview(CURRENT).next.series.episodeCount); assertEquals(6, source.detailCalls.get());
+        assertEquals(111, repo.overview(CURRENT, true).next.series.episodeCount);
     }
     @Test public void metadataOnlyBatchMayAlsoOmitOfficialAlbumAndSeasonIndex() throws Exception {
         Fixture source = partialBatchFixture();
@@ -221,5 +228,57 @@ public class SeasonRepositoryTest {
         SeasonRepository.Overview result = repository(source, new long[]{1}, 128).overview(CURRENT);
         assertEquals("single", result.status); assertNull(result.next); assertEquals(1, result.items.size());
         assertEquals(3, source.detailCalls.get()); assertEquals(Arrays.asList(NEXT), source.requestedIds.get(2));
+    }
+
+    @Test public void oneOptionalMissingCandidateKeepsOtherVerifiedSeasons() throws Exception {
+        Fixture source = new Fixture(metadata(CURRENT, "春风", 1, ALBUM, 12), metadata(NEXT, "夏雨", 2, ALBUM, 22),
+                metadata(THIRD, "秋露", 3, ALBUM, 31));
+        source.missingId = NEXT;
+        SeasonRepository.Overview result = repository(source, new long[]{1}, 128).overview(CURRENT);
+        assertEquals(Arrays.asList(1, 3), numbers(result)); assertNull(result.next); assertFalse(result.complete);
+    }
+
+    @Test public void partialRefreshRetainsKnownVerifiedSeasonUntilOriginalDeadline() throws Exception {
+        Fixture source = new Fixture(metadata(CURRENT, "春风", 1, ALBUM, 12), metadata(NEXT, "夏雨", 2, ALBUM, 22),
+                metadata(THIRD, "秋露", 3, ALBUM, 31));
+        long[] clock = {1}; SeasonRepository repo = repository(source, clock, 128);
+        assertEquals(Arrays.asList(1, 2, 3), numbers(repo.overview(CURRENT)));
+        source.missingId = NEXT; clock[0] = 50;
+        assertEquals(Arrays.asList(1, 2, 3), numbers(repo.overview(CURRENT, true)));
+        clock[0] = 102;
+        assertEquals(Arrays.asList(1, 3), numbers(repo.overview(CURRENT, true)));
+    }
+
+    @Test public void websitePartialKeepsVerifiedAdjacentNextAndCopiesSourceWithShortTtl() throws Exception {
+        Fixture source = new Fixture(metadata(CURRENT, "春风", 1, ALBUM, 12), metadata(NEXT, "夏雨", 2, ALBUM, 22));
+        source.discovery = SeasonDiscovery.discover("春风", request -> { throw new IOException("fixture-restricted"); },
+                query -> Arrays.asList(source.values.get(NEXT).series));
+        long[] clock = {1}; SeasonRepository repo = repository(source, clock, 128);
+        SeasonRepository.Overview result = repo.overview(CURRENT);
+        assertFalse(result.complete); assertEquals("official-web", result.discoverySource);
+        assertEquals("official", result.source); assertEquals(NEXT, result.next.series.seriesId);
+        result.next.series.title = "caller edit";
+        SeasonRepository.Overview copy = repo.overview(CURRENT);
+        assertFalse(copy.complete); assertEquals("official-web", copy.discoverySource); assertEquals("夏雨", copy.next.series.title);
+        int calls = source.detailCalls.get(); clock[0] += 21; repo.overview(CURRENT);
+        assertTrue(source.detailCalls.get() > calls);
+    }
+
+    @Test public void partialRefreshNeverRestoresExplicitlyRejectedIdentity() throws Exception {
+        Fixture source = new Fixture(metadata(CURRENT, "春风", 1, ALBUM, 12), metadata(NEXT, "夏雨", 2, ALBUM, 22),
+                metadata(THIRD, "秋露", 3, ALBUM, 31));
+        SeasonRepository repo = repository(source, new long[]{1}, 128); repo.overview(CURRENT);
+        source.values.put(NEXT, metadata(NEXT, "夏雨", 2, "123456789", 22));
+        source.missingId = THIRD;
+        SeasonRepository.Overview partial = repo.overview(CURRENT, true);
+        assertFalse(partial.complete); assertEquals(Arrays.asList(1, 3), numbers(partial)); assertNull(partial.next);
+    }
+
+    @Test public void repeatedPartialRefreshDoesNotExtendMissingMemberDeadline() throws Exception {
+        Fixture source = new Fixture(metadata(CURRENT, "春风", 1, ALBUM, 12), metadata(NEXT, "夏雨", 2, ALBUM, 22));
+        long[] clock = {1}; SeasonRepository repo = repository(source, clock, 128); repo.overview(CURRENT);
+        source.missingId = NEXT;
+        for (long now : new long[]{50, 75, 95}) { clock[0] = now; assertEquals(2, repo.overview(CURRENT, true).items.size()); }
+        clock[0] = 102; assertEquals(1, repo.overview(CURRENT, true).items.size());
     }
 }

@@ -11,7 +11,6 @@ import android.widget.TextView;
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import cn.hongguo.tv.account.Account;
 import cn.hongguo.tv.account.QrLoginManager;
 
 /** Synthetic QR UI states only; no SMS, real scan or network request is issued. */
@@ -20,8 +19,7 @@ public class AccountQrUiDeviceTest extends InstrumentationTestCase {
 
     @Override protected void setUp() throws Exception {
         super.setUp();
-        assertTrue(getInstrumentation().getTargetContext().getPackageName().endsWith(".qa"));
-        Account.clear(getInstrumentation().getTargetContext());
+        QaAccountFixture.requireAnonymous(getInstrumentation().getTargetContext());
         activity=(AccountActivity)getInstrumentation().startActivitySync(new Intent(
                 getInstrumentation().getTargetContext(),AccountActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         // Mode transitions remain local during these tests; backend contracts are tested separately.
@@ -32,9 +30,10 @@ public class AccountQrUiDeviceTest extends InstrumentationTestCase {
     }
 
     @Override protected void tearDown() throws Exception {
-        if(activity!=null)getInstrumentation().runOnMainSync(()->activity.finish());
-        Account.clear(getInstrumentation().getTargetContext());
-        super.tearDown();
+        try {
+            QaAccountFixture.finish(getInstrumentation(),activity);
+            QaAccountFixture.requireAnonymous(getInstrumentation().getTargetContext());
+        } finally { super.tearDown(); }
     }
 
     private Object field(String name)throws Exception {

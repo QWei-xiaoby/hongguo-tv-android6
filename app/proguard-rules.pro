@@ -9,3 +9,6 @@
 # （MS 继承 ms.bd.c.a4$a 继承 ms.bd.c.m）。混淆掉任一级都会 SIGABRT
 # ClassNotFoundException，且崩溃发生在 so 加载阶段，堆栈里看不到原因。
 -keep class ms.bd.c.** { *; }
+# Encryptor JNI_OnLoad resolves this exact Java class and method signature.
+-keep class com.bytedance.frameworks.encryptor.** { *; }
+-keep class com.cmic.applog.encryptor.EncryptorUtil { *; }

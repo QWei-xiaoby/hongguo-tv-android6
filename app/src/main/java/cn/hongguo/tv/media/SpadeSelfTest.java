@@ -42,7 +42,7 @@ public final class SpadeSelfTest {
             if (hit) {
                 ok++;
             }
-            Log.i(TAG, (hit ? "OK   " : "FAIL ") + gotHex + " == " + TRUTH[i][1]);
+            Log.i(TAG, "样本 " + (i + 1) + ": " + (hit ? "PASS" : "FAIL"));
         }
         return ok + "/" + TRUTH.length;
     }
