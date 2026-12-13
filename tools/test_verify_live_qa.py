@@ -65,6 +65,57 @@ class LiveQaDiagnosticParserTests(unittest.TestCase):
             'positionAdvanceMillis': 1300, 'observationMillis': 1500,
         }])
 
+    def test_quick_settings_live_fields_are_fixed_flags_and_counts_only(self):
+        result = verifier.parse(transcript([
+            ('journeyStage', 'quick-settings'), ('journeySucceeded', 'true'),
+            ('quickControlsVisible', 'true'), ('quickSameWindow', 'true'),
+            ('quickNoWholeWindowDim', 'true'), ('quickPlayingUnchanged', 'true'),
+            ('quickGeometryBounded', 'true'), ('qualityChoiceNoReload', 'true'),
+            ('speedChoiceNoReload', 'true'), ('speedApplied', 'true'),
+            ('speedChoicePersisted', 'true'), ('playbackIntentUnchanged', 'true'),
+            ('quickControlHeight', '112'), ('quickWindowHeight', '1080'),
+            ('speedTargetIndex', '1'), ('qualityTargetIndex', '1'),
+            ('quickControlHeight', '1000000000'), ('unrecognizedQuickBody', 'PRIVATE'),
+        ]), CLASS, [METHOD])
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['diagnostics'], [{
+            'journeyStage': 'quick-settings', 'journeySucceeded': True,
+            'quickControlsVisible': True, 'quickSameWindow': True,
+            'quickNoWholeWindowDim': True, 'quickPlayingUnchanged': True,
+            'quickGeometryBounded': True, 'qualityChoiceNoReload': True,
+            'speedChoiceNoReload': True, 'speedApplied': True,
+            'speedChoicePersisted': True, 'playbackIntentUnchanged': True,
+            'quickControlHeight': 112, 'quickWindowHeight': 1080,
+            'speedTargetIndex': 1, 'qualityTargetIndex': 1,
+        }])
+
+    def test_quick_flags_require_journey_and_quality_requires_quick(self):
+        with self.assertRaisesRegex(RuntimeError, 'journey'):
+            verifier.journey_flags(('signer',), verify_quick=True)
+        with self.assertRaisesRegex(RuntimeError, 'verify-quick'):
+            verifier.journey_flags(('journey',), verify_quick_quality=True)
+        self.assertEqual(verifier.journey_flags(('journey',)), [])
+        self.assertEqual(verifier.journey_flags(('journey',), verify_quick=True),
+                         ['-e', 'verifyQuick', 'true'])
+        self.assertEqual(verifier.journey_flags(('journey',), verify_quick=True,
+                                              verify_quick_quality=True),
+                         ['-e', 'verifyQuick', 'true', '-e', 'verifyQuickQuality', 'true'])
+
+    def test_selected_related_ui_index_is_kept_without_assuming_the_first_result(self):
+        result = verifier.parse(transcript([
+            ('journeyStage', 'search-results'), ('journeySucceeded', 'true'),
+            ('firstTitleLiterallyMatchesQuery', 'false'), ('allTitlesLiterallyMatchQuery', 'false'),
+            ('literalTitleMatchCount', '5'), ('selectedResultIndex', '2'),
+            ('selectedQueryRelated', 'true'), ('selectedResultIdentity', 'PRIVATE'),
+        ]), CLASS, [METHOD])
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['diagnostics'], [{
+            'journeyStage': 'search-results', 'journeySucceeded': True,
+            'firstTitleLiterallyMatchesQuery': False, 'allTitlesLiterallyMatchQuery': False,
+            'literalTitleMatchCount': 5, 'selectedResultIndex': 2,
+            'selectedQueryRelated': True,
+        }])
+
 
 if __name__ == '__main__':
     unittest.main()

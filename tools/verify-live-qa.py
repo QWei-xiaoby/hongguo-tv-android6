@@ -56,7 +56,9 @@ def parse(log, cls, names):
                            'changedSurfacePairs', 'decodedHeight', 'decodedWidth', 'detailEpisodeCount',
                            'episodeLoadWorkers', 'finalEpisodeIndex', 'manualRetryActions', 'navigationDownKeys',
                            'positionAdvanceMillis', 'resultCount', 'selectedEpisodeIndex', 'surfaceCopies',
-                           'observationMillis', 'literalTitleMatchCount') and re.fullmatch(r'-?\d{1,6}', value):
+                           'observationMillis', 'literalTitleMatchCount', 'quickControlHeight',
+                           'quickWindowHeight', 'speedTargetIndex', 'qualityTargetIndex',
+                           'qualityPositionDriftMillis', 'selectedResultIndex') and re.fullmatch(r'-?\d{1,6}', value):
                     diagnostic[key] = int(value)
                 elif key in ('durableReceipt', 'restartRestoresWithoutCallback', 'structurePresent', 'continuation',
                              'publishedIdentity', 'durableCandidate', 'afterLoadHttpManager',
@@ -78,7 +80,12 @@ def parse(log, cls, names):
                              'surfaceReady', 'terminalFailure', 'websiteWarningShown', 'workerInDecrypt',
                              'workerInDownload', 'workerInModelHttp', 'workerInSocketRead', 'workerInVideoModel',
                              'workerInVideoValidation', 'firstTitleLiterallyMatchesQuery',
-                             'allTitlesLiterallyMatchQuery', 'selectedSearchIdentityMatchesPlayer') and value in ('true', 'false'):
+                             'allTitlesLiterallyMatchQuery', 'selectedSearchIdentityMatchesPlayer',
+                             'quickControlsVisible', 'quickSameWindow', 'quickNoWholeWindowDim',
+                             'quickPlayingUnchanged', 'quickGeometryBounded', 'qualityChoiceNoReload',
+                             'speedChoiceNoReload', 'speedApplied', 'speedChoicePersisted',
+                             'playbackIntentUnchanged', 'qualityChoicePersisted', 'qualitySameEpisode',
+                             'qualitySingleReload', 'qualityPositionPreserved', 'qaPreferencesRestored') and value in ('true', 'false'):
                     diagnostic[key] = value == 'true'
                 elif key == 'responseEmpty' and value in ('true', 'false'):
                     diagnostic[key] = value == 'true'
@@ -113,13 +120,29 @@ def parse(log, cls, names):
             'failed': failed, 'missing': sorted(set(names) - set(passed)), 'diagnostics': diagnostics}
 
 
+def journey_flags(suites, verify_quick=False, verify_quick_quality=False):
+    need(not verify_quick_quality or verify_quick, '--verify-quick-quality requires --verify-quick')
+    need(not (verify_quick or verify_quick_quality) or 'journey' in suites,
+         'Quick settings verification requires a journey suite')
+    result = ['-e', 'verifyQuick', 'true'] if verify_quick else []
+    if verify_quick_quality:
+        result.extend(['-e', 'verifyQuickQuality', 'true'])
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--abi', required=True, choices=('arm32', 'arm64'))
     parser.add_argument('--install', action='store_true')
     parser.add_argument('--suite', action='append', choices=tuple(CLASSES))
     parser.add_argument('--search-query', help='Explicit public title for the journey; the query is never written to evidence')
+    parser.add_argument('--verify-quick', action='store_true',
+                        help='Observe real bottom controls, same-quality choice and direct speed setting during the journey')
+    parser.add_argument('--verify-quick-quality', action='store_true',
+                        help='Also request a different quality and require real advancing frames at the same episode position')
     args = parser.parse_args()
+    suites = tuple(dict.fromkeys(args.suite or ('identity', 'signer', 'endpoints')))
+    quick_flags = journey_flags(suites, args.verify_quick, args.verify_quick_quality)
     sdk = Path(os.environ['LOCALAPPDATA']) / 'Android/Sdk'
     manager = Path(os.environ['ProgramFiles']) / 'Netease/MuMu/nx_main/MuMuManager.exe'
     serial = target(manager)
@@ -179,7 +202,6 @@ def main():
                 command.extend(['--abi', native_abi])
             need('Success' in text([*command, path], timeout=120), 'Live QA install failed')
     verified()
-    suites = tuple(dict.fromkeys(args.suite or ('identity', 'signer', 'endpoints')))
     if args.search_query is not None:
         need('journey' in suites and 0 < len(args.search_query) <= 80
              and not any(ord(char) < 0x20 or ord(char) == 0x7f for char in args.search_query),
@@ -188,6 +210,8 @@ def main():
     report = {'scope': 'real anonymous production adapters on MuMu 0 only', 'target': 'MuMu 0',
               'abi': args.abi, 'apkSha256': hashes, 'userProfilesUsed': False, 'published': False,
               'explicitJourneyQuery': args.search_query is not None,
+              'quickSettingsVerificationRequested': args.verify_quick,
+              'qualitySwitchVerificationRequested': args.verify_quick_quality,
               'expectedSuites': list(suites), 'suites': [], 'ok': False}
     for suite in suites:
         verified()
@@ -198,6 +222,8 @@ def main():
         command = [*adb, 'shell', 'am', 'instrument', '-w', '-r', '-e', 'class', cls]
         if suite == 'journey' and args.search_query is not None:
             command.extend(['-e', 'searchQuery', shlex.quote(args.search_query)])
+        if suite == 'journey':
+            command.extend(quick_flags)
         command.append(package + '.test/android.test.InstrumentationTestRunner')
         result = run(command, timeout=300)
         parsed = parse((result.stdout + result.stderr).decode('utf-8', 'replace'), cls, names)

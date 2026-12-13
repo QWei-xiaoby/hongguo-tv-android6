@@ -153,10 +153,10 @@ public class PlayerSeasonLiveDeviceTest extends InstrumentationTestCase {
         });
         getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP);
         main(() -> {
-            AlertDialog menu = (AlertDialog)field("playbackMenu");
-            assertNotNull(menu); assertTrue(menu.isShowing());
-            assertEquals("全部季",menu.getListView().getAdapter().getItem(1));
-            menu.getListView().requestFocus(); menu.getListView().setSelection(1);
+            android.view.View quick = player.getWindow().getDecorView().findViewWithTag("player-quick:seasons");
+            assertNotNull("全部季快捷入口缺失", quick);
+            assertTrue(quick.isShown() && quick.isFocusable());
+            assertTrue(quick.requestFocus());
             return null;
         });
         getInstrumentation().waitForIdleSync();

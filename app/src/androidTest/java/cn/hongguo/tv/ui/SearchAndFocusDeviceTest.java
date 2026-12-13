@@ -106,7 +106,7 @@ public class SearchAndFocusDeviceTest extends InstrumentationTestCase {
         return main(() -> ((TextView) field(SearchActivity.class, search, "status")).getText().toString());
     }
 
-    private LinearLayout results() { return (LinearLayout) field(SearchActivity.class, search, "results"); }
+    private ViewGroup results() { return (ViewGroup) field(SearchActivity.class, search, "results"); }
     private EditText input() { return (EditText) field(SearchActivity.class, search, "input"); }
     private View go() { return (View) field(SearchActivity.class, search, "go"); }
 

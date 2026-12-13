@@ -1,6 +1,5 @@
 package cn.hongguo.tv.ui;
 
-import android.graphics.Color;
 import android.os.Bundle;
 import android.text.InputType;
 import android.util.Log;
@@ -11,6 +10,7 @@ import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.GridLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -19,6 +19,7 @@ import android.widget.TextView;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 
 import cn.hongguo.tv.account.DeviceIdentity;
@@ -44,7 +45,10 @@ public class SearchActivity extends TvActivity {
     private int generation;
     private int focusRevision;
     private ScrollView resultsScroll;
-    private LinearLayout results;
+    private GridLayout results;
+    private int columns = 3;
+    private int layoutWidth;
+    private int layoutCount = -1;
 
     private Api api;
     private PlayProgress progress;
@@ -134,9 +138,17 @@ public class SearchActivity extends TvActivity {
         root.addView(status);
 
         resultsScroll = new ScrollView(this);
-        results = new LinearLayout(this);
-        results.setOrientation(LinearLayout.VERTICAL);
-        resultsScroll.addView(results);
+        resultsScroll.setFocusable(false);
+        resultsScroll.setVerticalScrollBarEnabled(false);
+        results = new GridLayout(this);
+        results.setColumnCount(columns);
+        results.setAlignmentMode(GridLayout.ALIGN_BOUNDS);
+        results.setClipChildren(false);
+        results.setClipToPadding(false);
+        resultsScroll.addView(results, new ScrollView.LayoutParams(-1, -2));
+        resultsScroll.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (r - l != oldR - oldL || b - t != oldB - oldT) layoutResults();
+        });
         root.addView(resultsScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -151,6 +163,7 @@ public class SearchActivity extends TvActivity {
         go.requestFocus();
         hideKeyboard();
         results.removeAllViews();
+        layoutCount = -1;
         resultsScroll.scrollTo(0, 0);
         go.setNextFocusDownId(View.NO_ID);
         input.setNextFocusDownId(View.NO_ID);
@@ -201,9 +214,11 @@ public class SearchActivity extends TvActivity {
                     ? " · 官网建议，最多展示 8 部，可细化关键词"
                     : "official-web".equals(source) ? " · 官网结果，最多展示 10 部，可重新搜索" : "";
             setStatus("找到 " + matches.size() + " 部" + origin);
-            for (Api.Series series : matches) results.addView(row(series));
+            for (Api.Series series : matches) results.addView(card(series));
         }
+        layoutResults();
         View first = results.getChildAt(0);
+        if (first == null) return;
         if (first.getId() == View.NO_ID) first.setId(View.generateViewId());
         go.setNextFocusDownId(first.getId());
         input.setNextFocusDownId(first.getId());
@@ -237,41 +252,46 @@ public class SearchActivity extends TvActivity {
         return page.items;
     }
 
-    /** 结果行：封面 + 标题 + 进度。 */
-    private View row(Api.Series s) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(dp(14), dp(12), dp(14), dp(12));
+    /** Series-ranking style: compact horizontal posters, three works per TV row. */
+    private View card(Api.Series s) {
+        LinearLayout row = TvUi.row(this);
+        row.setPadding(dp(8), dp(8), dp(10), dp(8));
         row.setId(View.generateViewId());
+        row.setTag(s);
         row.setContentDescription(s.title);
-        LinearLayout.LayoutParams rowLp=new LinearLayout.LayoutParams(-1,-2);rowLp.setMargins(0,0,0,dp(12));row.setLayoutParams(rowLp);
-        TvFocus.applyCard(row, this, 8);
+        row.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        TvFocus.applyCard(row, this, 10);
 
         ImageView img = new ImageView(this);
         img.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        img.setBackgroundColor(0xFF2A2A2A);
+        img.setBackground(TvFocus.round(this, 8, 0xFF27354A, 0, 0));
+        img.setClipToOutline(true);
+        img.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         ImageLoader.load(img, s.cover);
-        row.addView(img, new LinearLayout.LayoutParams(dp(72), dp(96)));
+        row.addView(img, new LinearLayout.LayoutParams(dp(50), dp(68)));
 
         LinearLayout text = new LinearLayout(this);
         text.setOrientation(LinearLayout.VERTICAL);
-        text.setPadding(dp(14), 0, 0, 0);
+        text.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        text.setPadding(dp(10), 0, 0, 0);
 
-        TextView t = new TextView(this);
-        t.setText(s.title);
-        t.setTextColor(Color.WHITE);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
+        TextView t = TvUi.heading(this, s.title, 15);
         t.setMaxLines(2);
         t.setEllipsize(android.text.TextUtils.TruncateAt.END);
         text.addView(t);
 
+        TextView total = TvUi.text(this, s.episodeCount > 0 ? s.episodeCount + " 集" : "选集与分季", 11, TvUi.DIM);
+        total.setSingleLine();
+        total.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        total.setPadding(0, dp(3), 0, 0);
+        text.addView(total);
+
         int ep = progress.episode(s.seriesId);
         if (ep > 1) {
-            TextView p = new TextView(this);
-            p.setText("看到第 " + ep + " 集");
-            p.setTextColor(TvUi.ACCENT);
-            p.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            p.setPadding(0, dp(4), 0, 0);
+            TextView p = TvUi.text(this, "看到第 " + ep + " 集", 11, TvUi.ACCENT);
+            p.setSingleLine();
+            p.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            p.setPadding(0, dp(3), 0, 0);
             text.addView(p);
         }
 
@@ -279,6 +299,69 @@ public class SearchActivity extends TvActivity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         row.setOnClickListener(v -> SeriesDialog.show(this,s,cn.hongguo.tv.cache.LibraryRepository.get(this)));
         return row;
+    }
+
+    /** Resize the existing cards only: keyboard changes never reload data or steal focus. */
+    private void layoutResults() {
+        int width = resultsScroll.getWidth() - resultsScroll.getPaddingLeft() - resultsScroll.getPaddingRight();
+        int count = results.getChildCount();
+        if (width <= 0 || count == 0) return;
+        if (layoutWidth == width && layoutCount == count) return;
+        layoutWidth = width;
+        layoutCount = count;
+        boolean cards = results.getChildAt(0).getTag() instanceof Api.Series;
+        int gap = dp(8);
+        columns = cards ? Math.max(1, Math.min(3, (width + gap) / (dp(280) + gap))) : 1;
+        // GridLayout rejects obsolete explicit column specs when shrinking to
+        // fewer columns. Clear them first, then assign the new row/column map.
+        for (int i = 0; i < count; i++) results.getChildAt(i).setLayoutParams(new GridLayout.LayoutParams());
+        results.setColumnCount(columns);
+        int cellWidth = Math.max(1, (width - gap * (columns - 1)) / columns);
+        int cellHeight = dp(96);
+        if (cards) for (int i = 0; i < count; i++) {
+            LinearLayout item = (LinearLayout) results.getChildAt(i);
+            View copy = item.getChildAt(1);
+            int copyWidth = Math.max(1, cellWidth - item.getPaddingLeft() - item.getPaddingRight() - dp(50));
+            copy.measure(View.MeasureSpec.makeMeasureSpec(copyWidth, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            cellHeight = Math.max(cellHeight, copy.getMeasuredHeight() + item.getPaddingTop() + item.getPaddingBottom());
+        }
+        for (int i = 0; i < count; i++) {
+            GridLayout.LayoutParams params = new GridLayout.LayoutParams(
+                    GridLayout.spec(i / columns), GridLayout.spec(i % columns));
+            params.width = cellWidth;
+            // Text is never compressed to the keyboard-reduced viewport height.
+            params.height = cards ? cellHeight : ViewGroup.LayoutParams.WRAP_CONTENT;
+            params.setMargins(0, 0, i % columns + 1 < columns ? gap : 0, gap);
+            results.getChildAt(i).setLayoutParams(params);
+        }
+        linkResultFocus();
+    }
+
+    private void linkResultFocus() {
+        List<List<View>> rows = new ArrayList<>();
+        for (int start = 0; start < results.getChildCount(); start += columns) {
+            List<View> row = new ArrayList<>();
+            for (int i = start; i < Math.min(start + columns, results.getChildCount()); i++) {
+                View card = results.getChildAt(i);
+                if (card.getId() == View.NO_ID) card.setId(View.generateViewId());
+                // Clear old first/last-row links too; linkRows does not clear
+                // those when a viewport change moves a card to another row.
+                card.setNextFocusLeftId(card.getId());
+                card.setNextFocusRightId(card.getId());
+                card.setNextFocusUpId(card.getId());
+                card.setNextFocusDownId(card.getId());
+                row.add(card);
+            }
+            rows.add(row);
+        }
+        TvFocus.linkRows(rows);
+        if (!rows.isEmpty()) {
+            for (View firstRow : rows.get(0)) firstRow.setNextFocusUpId(go.getId());
+            View first = rows.get(0).get(0);
+            go.setNextFocusDownId(first.getId());
+            input.setNextFocusDownId(first.getId());
+        }
     }
 
     private void hideKeyboard() {

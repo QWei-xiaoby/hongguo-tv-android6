@@ -25,6 +25,9 @@ public final class SearchFixtureActivity extends SearchActivity {
     public static final String RESTRICTED_QUERY = "受限搜索";
     public static final String WEBSITE_QUERY = "官网降级搜索";
     public static final String WEBSITE_SUGGESTION_QUERY = "官网建议降级搜索";
+    public static final String GRID_QUERY = "多列搜索卡片";
+    public static final int GRID_COUNT = 20;
+    public static final String GRID_LONG_TITLE = "多列搜索第一部：遥控器应该能读到完整的两行长标题而不是裁掉文字";
     public static final String RESULT_TITLE = "新查询的受控结果";
     public final CountDownLatch slowStarted = new CountDownLatch(1);
     public final CountDownLatch releaseSlow = new CountDownLatch(1);
@@ -53,6 +56,7 @@ public final class SearchFixtureActivity extends SearchActivity {
             return success("已结束页面的旧结果");
         }
         if (FAST_QUERY.equals(query)) return success(RESULT_TITLE);
+        if (GRID_QUERY.equals(query)) return grid();
         if (EMPTY_QUERY.equals(query)) return new JSONObject().put("code", 0).put("search_tabs", new JSONArray());
         if (SHAPES_QUERY.equals(query)) return shapes();
         if (MISSING_TABS_QUERY.equals(query)) return new JSONObject().put("code", 0);
@@ -106,6 +110,22 @@ public final class SearchFixtureActivity extends SearchActivity {
 
     private JSONObject series(String id, String title) throws Exception {
         return new JSONObject().put("series_id", id).put("title", title).put("cover", "").put("episode_cnt", 12);
+    }
+
+    public static String gridId(int index) {
+        return "9913377880000000" + String.format(java.util.Locale.US, "%02d", index + 1);
+    }
+
+    public static String gridTitle(int index) {
+        return index == 0 ? GRID_LONG_TITLE : "多列搜索作品 " + (index + 1);
+    }
+
+    private JSONObject grid() throws Exception {
+        JSONArray rows = new JSONArray();
+        for (int index = 0; index < GRID_COUNT; index++) {
+            rows.put(series(gridId(index), gridTitle(index)).put("episode_cnt", 30 + index));
+        }
+        return response(new JSONObject().put("tab_type", 29).put("data", rows));
     }
 
     private JSONObject response(JSONObject tab) throws Exception {

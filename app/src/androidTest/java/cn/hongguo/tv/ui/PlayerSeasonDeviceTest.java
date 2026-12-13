@@ -291,13 +291,32 @@ public class PlayerSeasonDeviceTest extends InstrumentationTestCase {
         });
     }
 
-    public void testBothOverlayAndRemoteMenuHaveAllSeasonsAndCurrentHighlight() {
+    public void testBothOverlayAndRemoteMenuHaveAllSeasonsAndCurrentHighlight() throws Exception {
         main(() -> {
             assertTrue(contains(player.getWindow().getDecorView(),"全部季"));
             assertTrue(contains(player.getWindow().getDecorView(),"选集"));
             invoke("showPlaybackMenu",new Class<?>[0]);
-            AlertDialog menu = (AlertDialog) field("playbackMenu");
-            assertEquals("全部季",menu.getListView().getAdapter().getItem(1)); menu.dismiss();
+            View quick = player.getWindow().getDecorView().findViewWithTag("player-quick:seasons");
+            assertNotNull("底部快捷设置没有全部季入口", quick);
+            assertTrue("全部季入口不可见或不可遥控", quick.isShown() && quick.isFocusable());
+            assertTrue("全部季快捷入口必须能获取焦点", quick.requestFocus());
+            return null;
+        });
+        // Window focus is an asynchronous platform notification. Observe it
+        // after the UI callback returns, not in the same show/requestFocus call.
+        long deadline = android.os.SystemClock.uptimeMillis() + 3000;
+        boolean quickReady = false;
+        while (android.os.SystemClock.uptimeMillis() < deadline) {
+            quickReady = main(() -> {
+                View quick = player.getWindow().getDecorView().findViewWithTag("player-quick:seasons");
+                return quick != null && quick.isShown() && quick.hasFocus() && player.hasWindowFocus();
+            });
+            if (quickReady) break;
+            Thread.sleep(20);
+        }
+        assertTrue("快捷设置应留在播放器窗口，焦点可达且不使用中间大弹窗", quickReady);
+        main(() -> {
+            invoke("closeQuickSettings",new Class<?>[0]);
             set("seasonOverview",overview()); invoke("displaySeasonPicker",new Class<?>[0]);
             AlertDialog picker = (AlertDialog) field("seasonPicker");
             assertEquals(0,picker.getListView().getCheckedItemPosition());

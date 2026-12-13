@@ -76,8 +76,9 @@ android {
         // 1.3.16：接口与设备回归；搜索协议/错误诊断、片单缓存、
         // 跨季兼容轨道、媒体校验与备用源、详情身份和短屏布局修复。
         // 1.3.17：官网建议后备与透明压缩，作品身份核验和准确来源提示。
-        versionCode 33
-        versionName "1.3.17"
+        // 1.3.18：搜索多列卡片与底部快捷播放设置。
+        versionCode 34
+        versionName "1.3.18"
 
 
         ndk {
@@ -154,11 +155,11 @@ android {
         if (offlineUi) {
             debug.manifest.srcFile 'src/offlineUi/AndroidManifest.xml'
             androidTest.java.include(
-                '**/SearchAndFocusDeviceTest.java', '**/CatalogRefreshDeviceTest.java',
+                '**/SearchAndFocusDeviceTest.java', '**/SearchGridDeviceTest.java', '**/CatalogRefreshDeviceTest.java',
                 '**/RankingsDeviceTest.java', '**/HomeResumeDeviceTest.java',
                 '**/AccountRemoteDeviceTest.java', '**/AccountFormDeviceTest.java',
                 '**/AccountQrUiDeviceTest.java', '**/QaAccountFixture.java',
-                '**/PlayerControlsDeviceTest.java', '**/PlayerSeasonDeviceTest.java',
+                '**/PlayerControlsDeviceTest.java', '**/PlayerQuickSettingsDeviceTest.java', '**/PlayerSeasonDeviceTest.java',
                 '**/FavoriteContractDeviceTest.java', '**/HistoryStoreDeviceTest.java'
             )
         } else if (liveQa) {

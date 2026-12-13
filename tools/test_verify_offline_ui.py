@@ -138,10 +138,11 @@ class OfflineUiTests(unittest.TestCase):
         self.assertEqual(ui.main([]), 1)
         report = self.reports[-1]
         self.assertEqual([r['suite'] for r in report['suites']], list(ui.SUITES))
-        self.assertEqual([r['status'] for r in report['suites']], ['passed'] * 9 + ['timeout', 'passed'])
+        expected = ['timeout' if name == 'ui.PlayerControls' else 'passed' for name in ui.SUITES]
+        self.assertEqual([r['status'] for r in report['suites']], expected)
         self.assertEqual(len(self.stops), len(ui.SUITES))
-        self.assertEqual(self.reports[-3]['suites'], report['suites'][:9])
-        self.assertEqual(self.reports[-2]['suites'], report['suites'][:10])
+        for completed, snapshot in enumerate(self.reports):
+            self.assertEqual(snapshot['suites'], report['suites'][:completed])
         self.assertFalse(any(snapshot['passed'] for snapshot in self.reports))
 
     def test_unknown_suite_rejected_before_device_checks(self):
@@ -241,6 +242,22 @@ class OfflineUiTests(unittest.TestCase):
                 result = ui.parse_results(bad, cls, list(METHODS))
                 self.assertFalse(result['ok'])
                 self.assertNotIn(HIDDEN, json.dumps(result))
+
+    def test_search_geometry_progress_is_not_a_result_or_a_secret_channel(self):
+        cls = 'cn.hongguo.tv.ui.SearchGridDeviceTest'
+        fields = {'searchGridProbe': 'viewport-v1', 'resultCount': '20', 'viewportWidth': '864',
+                  'viewportHeight': '420', 'firstCardWidth': '282', 'firstCardHeight': '96',
+                  'fullyVisibleCards': '12'}
+        progress = ''.join('INSTRUMENTATION_STATUS: ' + key + '=' + value + '\n' for key, value in fields.items())
+        progress += 'INSTRUMENTATION_STATUS_CODE: 2\n'
+        self.assertTrue(ui.parse_results(progress + success(cls), cls, list(METHODS))['ok'])
+        for bad in (progress.replace('CODE: 2', 'CODE: 0'),
+                    progress.replace('searchGridProbe=viewport-v1', 'searchGridProbe=' + HIDDEN),
+                    progress.replace('resultCount=20', 'stack=' + HIDDEN),
+                    progress + record(cls, METHODS[0], 1), success(cls) + progress):
+            result = ui.parse_results(bad + (success(cls) if not bad.endswith(success(cls)) else ''), cls, list(METHODS))
+            self.assertFalse(result['ok'])
+            self.assertNotIn(HIDDEN, json.dumps(result))
 
     def test_no_false_success_from_incomplete_or_conflicting_output(self):
         cls = 'cn.hongguo.tv.ui.PlayerControlsDeviceTest'

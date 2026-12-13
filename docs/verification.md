@@ -1,3 +1,33 @@
+# TV 1.3.18 搜索多列与快捷设置验收
+
+2026-12-14（Asia/Shanghai）。版本为1.3.18 / code34。本轮生产改动仅为 SearchActivity/PlayerActivity 的 UI 与遥控交互，不改接口、签名、native、设备迁移或打包设备标记。所有设备操作通过 MuMu 管理器确认实例0并显式指定ADB，不操作默认连接的实体手机，不覆盖正式用户应用或清数据。以下将离线UI、匿名真实接口与媒体、正式签名构建和早期失败分开记录。
+
+## 最新已执行的验证
+
+- 旧搜索真实红：受控20项结果，一行一项、卡片宽2304px/高320px，首屏只完整显示3项。新搜索采用系列排行榜式最多三列紧凑横卡，6项Grid几何/遥控/末排/600dp→2列/280dp→1列/IME缩高/进度/详情返回，以及17项既有搜索回归通过。正常首屏至少9项，长标题保留两行及总集数；不足一排时左右不跨行、上下按同列钳位。结果保留原Series对象、显示顺序及点击行为，重排不重新请求或抢输入焦点。
+- 大播放设置菜单先被真实快捷入口红测捕获。新的同窗口底部快捷条不使用中心AlertDialog或全窗dim；目标画质、倍速、比例、连播直接显示可选档位与已选状态。确定暂停/继续、左右10秒seek、下键选集，以及全部季、追剧保留。设置内返回依次从档位回快捷类别、再回画面，关闭按键的KEY_UP被消费，不额外退出或触发播放器动作。
+- 失败提示透明消失、类别大字/窄宽裁字，以及直接档位的大字/窄宽裁字均先在MuMu得到红测后修复。类别和档位分别按实际Paint全文、compound padding与字体高度计算最小尺寸；正常TV仍单排均分，窄窗口有界横滚，按钮高度wrap且至少44dp。不缩字号、不删除任何功能。两项大字测试使用fontScale=2配置Context计算真实SP字号，再作用于对应TextView子树，并将快捷容器缩至520dp；这是受控布局测试，不是修改系统字体或宣称所有厂商字体已验证。
+- 最新 `_work/ui-1.3.18/offline-final.json`：独立Android离线包完整13组 **86/86**，无failure/missing，各组cleanup通过。其中快捷设置 **7/7**、原遥控控制5/5、季播放9/9、搜索Grid6/6和既有搜索17/17。直接档位第7项检查完整“1.25× · 已选”、单行全文/行底、所有目标的DPAD完整可见，不只检查ellipsis计数。该包无网络权限、无产品native、跳过注册；UI、SQLite1500条、账号表单、播放定时及本地季媒体不冒充公网播放。先前85项快照、季菜单窗口焦点误判8/9及各edge红报告保留，不称历史每轮均绿。
+- 截图只在显式capture参数时对匿名受控fixture执行当前Window的PixelCopy，默认不截图。主代理已查看搜索三列和底部快捷选项的实际受控窗口；早期UiAutomation整设备截图抓到launcher，明确作废，不用于验收或README。离线截图不是实际用户媒体画面。
+- 最新 `_work/ui-1.3.18/live-current-readonly.json`：同一个已COMMITTED的ARM64 QA安装覆盖更新后，冷恢复1/1、native signer2/2、正常只读接口10/10，共 **13/13**，registrationAttempts仍1。没有为复验清数据、换seed或重新注册。该文件只确认上述三组，不混入搜索/快捷实播结论。
+
+## 最终匿名实播与正式包
+
+- 最终同一QA安装连续三轮完整Journey均 **1/1**，14.32/15.20/14.14秒，记录为 `live-current-journey.json`、`live-current-journey-2.json`、`live-current-journey-3.json`。每轮真实搜索→所选原SID详情→同SID播放器均通过，未手动重试；设置打开时同decoder/播放意图不变、无全窗dim，快捷条274px/1440px，约占窗口19%。当前质量目标不重取；1.25×直接应用不重建decoder/请求世代，观察期媒体时钟推进2237/2245/2218ms。
+- 三轮切到720p目标均保留同剧同集、一次重取和播放意图，位置偏差为-1121/-1043/-1109ms。随后真实Surface均6次采样、5对发生变化且非黑，媒体时钟推进2182/2165/2180ms。第二轮实际720×1280，另外两轮1922×1080：既有TrackPicker在偏好上限内没有可解码轨道时允许回退到可播放档，不能把三轮都写成720p实际输出。界面区分目标与实际画质，并说明以片源和设备能力为准。
+- 第二轮首个Surface样本确实报告 `pixel-copy-source-no-data`，在有界等待实际首帧后完成严格连续画面/时钟观察。测试仅首样本的SOURCE_NO_DATA允许最多3秒等待，每次前后核同decoder/同剧同集/前台播放；其他错误及后续连续样本失败仍立即红，首个成功样本后才启动观察计时。没有降低画面变化、非黑和时钟断言。三轮偏好恢复均硬断言通过、`qaPreferencesRestored=true`，原媒体历史保存通过。
+- 早期 `_work/ui-1.3.18/live-quick.json` 为 **0/1**，Java737行PixelCopy结果判定失败；当时具体ERROR编号未保存，不能断言与第二轮SOURCE_NO_DATA完全同因。该红报告原样保留，不以部分阶段成功冒充整轮绿。随后未改测试的最小复现 `live-quality-repro.json` 为1/1，再对固定错误诊断和首样本时序作上述最小测试修正；生产媒体/接口逻辑未因这次测试调整改变。
+- `_work/ui-1.3.18/live-quick.pre-option.json` 曾有旧阶段完整1/1实播绿记录，但它早于直接档位第7项和对应生产修复，只保留为历史证据，不替代当前代码的实播。旧的首条标题必须literal包含查询词的假设失败也单列保留；测试从同query的原UI顺序中选首个相关结果，不改生产排序或关键词，选中SID/title仍与正常API和详情核对。
+- 真实Journey为确定目标可调用结果View的requestFocus，再通过真实确认操作进入详情/播放器。它不是逐步左右遍历全部搜索卡片；方向键网格、边缘、末排及窄宽横滚由独立离线遥控测试覆盖，不能混称同一个公网Journey已经遍历全部控制路径。
+- 最终源码重新执行35文件 **283/283 JVM**、**57/57工具**，无failure/error/skip。普通构建使用 `--rerun-tasks :app:testDebugUnitTest :app:assembleRelease :app:lintRelease`，66任务全部实际执行，R8/资源压缩通过。lint 0 Error/Fatal、21 Warning，不称warning-free。独立Android UI 86项、真实只读13项与三次真实媒体Journey合计102次设备测试完成，但三次Journey为同一方法重复验证，不称102个不同功能。
+- 最终 `hongguo-tv-1.3.18.APK` 为 **3268412字节**，SHA-256 **`0c0a0dea113751aa440105d9be68b37a235bbbdd9f545e3e205cf0418c360b9f`**。原正式签名、包名/code、ARM32+ARM64 ELF依赖、未注册marker、7个native条目与旧候选字节一致、关键JNI类descriptor均核验通过。最终记录为 `final-static-acceptance.json`；旧3268004字节候选仅留 `apk-pre-option.json` 历史摘要，绝不用于发布。
+
+## 参考与边界
+
+参考官方 [Playback controls on TV](https://developer.android.com/training/tv/playback/controls)、[Navigation on TV](https://developer.android.com/design/ui/tv/guides/foundations/navigation-on-tv) 和 [TV navigation](https://developer.android.com/training/tv/start/navigation)。`_work/player-quick-settings/public-guidance.json` 保留这三页的HTTP200读取证据；返回HTTPError的组件/对话框页不作为有效引用。公开指南是设计依据，不替代本地测试或证明所有电视兼容。
+
+证据固定在 `_work/ui-1.3.18/`、`_work/search-grid/` 和 `_work/player-quick-settings/`。ARM32 Android运行时/实体电视、真实SMS/MFA、既有用户账号覆盖更新与云端写入不在本轮验证；正式包未覆盖安装用户应用。发布使用独立TV仓库的v1.3.18及原签名大写.APK；公开资产、更新feed、tag提交和外部下载SHA由 `tools/verify-release.py` 单独验收，结果保存 `release-verification.json`，不把构建成功等同于已发布。
+
 # TV 1.3.17 独立设备与搜索播放验收
 
 2026-12-13（Asia/Shanghai）。所有 Android 操作显式指定 MuMu 管理器确认的实例 0，不操作默认 ADB 所连实体手机，不卸载正式客户端或清除用户数据。

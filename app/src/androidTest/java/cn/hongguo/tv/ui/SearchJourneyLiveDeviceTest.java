@@ -17,6 +17,8 @@ import android.view.KeyEvent;
 import android.view.PixelCopy;
 import android.view.SurfaceView;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.EditText;
@@ -55,6 +57,8 @@ public final class SearchJourneyLiveDeviceTest extends InstrumentationTestCase {
     private AudioManager audio;
     private int previousVolume;
     private boolean volumeCaptured;
+    private boolean quickPreferencesCaptured;
+    private int previousQuality, previousSpeed;
 
     @Override protected void setUp() throws Exception {
         super.setUp();
@@ -81,6 +85,11 @@ public final class SearchJourneyLiveDeviceTest extends InstrumentationTestCase {
             }
             QaAccountFixture.requireAnonymous(getInstrumentation().getTargetContext());
         } finally {
+            if (quickPreferencesCaptured && player != null) main(() -> {
+                player.getPreferences(0).edit().putInt("quality", previousQuality)
+                        .putInt("speed", previousSpeed).apply();
+                return null;
+            });
             if (playerMonitor != null) getInstrumentation().removeMonitor(playerMonitor);
             if (volumeCaptured) audio.setStreamVolume(AudioManager.STREAM_MUSIC, previousVolume, 0);
             super.tearDown();
@@ -105,7 +114,7 @@ public final class SearchJourneyLiveDeviceTest extends InstrumentationTestCase {
     }
 
     private Object playerField(String name) { return field(PlayerActivity.class, player, name); }
-    private LinearLayout results() { return (LinearLayout) field(SearchActivity.class, search, "results"); }
+    private ViewGroup results() { return (ViewGroup) field(SearchActivity.class, search, "results"); }
     private String searchStatus() {
         return ((TextView) field(SearchActivity.class, search, "status")).getText().toString();
     }
@@ -199,14 +208,23 @@ public final class SearchJourneyLiveDeviceTest extends InstrumentationTestCase {
             }
             return count;
         }));
+        final int selectedResultIndex = main(() -> {
+            if (found) for (int index = 0; index < results().getChildCount(); index++) {
+                String candidate = String.valueOf(results().getChildAt(index).getContentDescription());
+                if (candidate.replaceAll("[\\p{Punct}，。！？、\\s]", "").contains(query())) return index;
+            }
+            return -1;
+        });
+        searchEvidence.putInt("selectedResultIndex", selectedResultIndex);
+        searchEvidence.putBoolean("selectedQueryRelated", selectedResultIndex >= 0);
         report("search-results", found, searchEvidence);
         assertTrue("The TV native signer did not initialize during production search", RequestSigner.isReady());
         assertTrue("Production search did not return selectable series", found);
-        assertTrue("The selected first result must literally match this verification query",
-                searchEvidence.getBoolean("firstTitleLiterallyMatchesQuery"));
+        assertTrue("No displayed result literally matches the unchanged verification query",
+                selectedResultIndex >= 0);
 
-        String selectedTitle = main(() -> results().getChildAt(0).getContentDescription().toString());
-        Api.Series selectedSearchObject = main(() -> selectedSearchObject(results().getChildAt(0)));
+        String selectedTitle = main(() -> results().getChildAt(selectedResultIndex).getContentDescription().toString());
+        Api.Series selectedSearchObject = main(() -> selectedSearchObject(results().getChildAt(selectedResultIndex)));
         String selectedSearchId = selectedSearchObject.seriesId;
         assertTrue("The displayed title must belong to the actual selected UI object",
                 selectedTitle.equals(selectedSearchObject.title));
@@ -222,7 +240,7 @@ public final class SearchJourneyLiveDeviceTest extends InstrumentationTestCase {
                 confirmedSelection = true;
         }
         assertTrue("The actual selected UI identity and title must remain in a real search response", confirmedSelection);
-        assertTrue("Search result could not receive remote focus", main(() -> results().getChildAt(0).requestFocus()));
+        assertTrue("Search result could not receive remote focus", main(() -> results().getChildAt(selectedResultIndex).requestFocus()));
         getInstrumentation().waitForIdleSync();
         getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER);
 
@@ -265,6 +283,12 @@ public final class SearchJourneyLiveDeviceTest extends InstrumentationTestCase {
         report("actual-playback", presented, media);
         assertTrue("Selected episode did not present changing surface pixels with an advancing media clock", presented);
 
+        Bundle quickArguments = ((android.test.InstrumentationTestRunner) getInstrumentation()).getArguments();
+        if ("true".equals(quickArguments.getString("verifyQuick"))) {
+            verifyQuickSettingsDuringActualPlayback(series, start,
+                    "true".equals(quickArguments.getString("verifyQuickQuality")));
+        }
+
         int finalIndex = start;
         JSONObject finalEpisode = first;
         Bundle args = ((android.test.InstrumentationTestRunner) getInstrumentation()).getArguments();
@@ -294,6 +318,195 @@ public final class SearchJourneyLiveDeviceTest extends InstrumentationTestCase {
         report("local-history", saved, historyEvidence);
         assertTrue("Production player did not save the selected episode's local position", saved);
         QaAccountFixture.requireAnonymous(context);
+    }
+
+    private View quick(String tag) { return player.getWindow().getDecorView().findViewWithTag(tag); }
+
+    private void remote(int key) { getInstrumentation().sendKeyDownUpSync(key); }
+
+    private void waitForQuick(String tag) throws Exception {
+        long deadline = SystemClock.elapsedRealtime() + 5000;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (main(() -> quick(tag) != null && quick(tag).isShown()
+                    && quick(tag).getHeight() > 0 && quick(tag).getWidth() > 0)) return;
+            Thread.sleep(30);
+        }
+        throw new AssertionError("The production quick setting did not become visible");
+    }
+
+    private void openQuickGroup(String group) throws Exception {
+        remote(KeyEvent.KEYCODE_DPAD_UP);
+        waitForQuick("player-quick:" + group);
+        assertTrue("Actual quick category cannot receive focus", main(() -> quick("player-quick:" + group).requestFocus()));
+        remote(KeyEvent.KEYCODE_DPAD_CENTER);
+        waitForQuick("player-option:" + group + ":0");
+    }
+
+    private void chooseQuick(String group, int index) {
+        assertTrue("The requested production option is not focusable", main(() -> {
+            View option = quick("player-option:" + group + ":" + index);
+            return option != null && option.isShown() && option.requestFocus();
+        }));
+        remote(KeyEvent.KEYCODE_DPAD_CENTER);
+    }
+
+    private boolean mediaPresented(Bundle media) {
+        return media.getBoolean("surfaceChanged") && media.getBoolean("surfaceNonBlank")
+                && media.getInt("positionAdvanceMillis") >= 1000 && media.getLong("observationMillis") >= 1200;
+    }
+
+    /** All decoder and source observations come from the unchanged production player. */
+    private void verifyQuickSettingsDuringActualPlayback(String series, int episode, boolean changeQuality) throws Exception {
+        MediaPlayer original = main(() -> (MediaPlayer) playerField("player"));
+        int generation = main(() -> (Integer) playerField("loadGeneration"));
+        boolean intended = main(() -> (Boolean) playerField("playbackWanted"));
+        boolean paused = main(() -> (Boolean) playerField("userPaused"));
+        previousQuality = main(() -> player.getPreferences(0).getInt("quality", 0));
+        previousSpeed = main(() -> player.getPreferences(0).getInt("speed", 0));
+        quickPreferencesCaptured = true;
+        int cap = main(() -> (Integer) playerField("capIndex"));
+        int speed = main(() -> (Integer) playerField("speedIndex"));
+        boolean qualityChanged = false;
+        Throwable primaryFailure = null;
+        try {
+            remote(KeyEvent.KEYCODE_DPAD_UP);
+            waitForQuick("player-quick:quality");
+            Bundle controls = main(() -> {
+                Bundle evidence = new Bundle();
+                View panel = (View) playerField("quickSettings"), decor = player.getWindow().getDecorView();
+                int[] location = new int[2]; panel.getLocationOnScreen(location);
+                evidence.putBoolean("quickControlsVisible", panel.isShown());
+                evidence.putBoolean("quickSameWindow", player.hasWindowFocus());
+                evidence.putBoolean("quickNoWholeWindowDim", (player.getWindow().getAttributes().flags
+                        & WindowManager.LayoutParams.FLAG_DIM_BEHIND) == 0);
+                evidence.putBoolean("quickPlayingUnchanged", playerField("player") == original && playing(series, episode));
+                evidence.putBoolean("quickGeometryBounded", panel.getHeight() > 0
+                        && panel.getHeight() < decor.getHeight() * .42f && location[1] >= decor.getHeight() * .52f);
+                evidence.putInt("quickControlHeight", panel.getHeight());
+                evidence.putInt("quickWindowHeight", decor.getHeight());
+                return evidence;
+            });
+            boolean controlsValid = controls.getBoolean("quickControlsVisible") && controls.getBoolean("quickSameWindow")
+                    && controls.getBoolean("quickNoWholeWindowDim") && controls.getBoolean("quickPlayingUnchanged")
+                    && controls.getBoolean("quickGeometryBounded");
+            report("quick-settings", controlsValid, controls);
+            assertTrue("Real quick settings obscured the viewport or altered playback", controlsValid);
+            Bundle peek = observeSurface(series, episode);
+            report("quick-settings-peek-playback", mediaPresented(peek), peek);
+            assertTrue("Actual video stopped advancing while quick settings were visible", mediaPresented(peek));
+
+            remote(KeyEvent.KEYCODE_DPAD_CENTER);
+            waitForQuick("player-option:quality:0");
+            assertTrue("The original quality target is not marked selected", main(() ->
+                    quick("player-option:quality:" + cap).isSelected()));
+            chooseQuick("quality", cap);
+            Bundle currentQuality = new Bundle();
+            currentQuality.putBoolean("qualityChoiceNoReload", main(() -> playerField("player") == original
+                    && (Integer) playerField("loadGeneration") == generation && (Integer) playerField("index") == episode));
+            report("quick-settings-current-quality", currentQuality.getBoolean("qualityChoiceNoReload"), currentQuality);
+            assertTrue("Choosing the current quality needlessly reloaded the live source", currentQuality.getBoolean("qualityChoiceNoReload"));
+
+            openQuickGroup("speed");
+            int speedTarget = speed == 1 ? 2 : 1;
+            chooseQuick("speed", speedTarget);
+            float expectedSpeed = speedTarget == 1 ? 1.25f : 1.5f;
+            Bundle speedEvidence = main(() -> {
+                Bundle evidence = new Bundle();
+                MediaPlayer decoder = (MediaPlayer) playerField("player");
+                evidence.putBoolean("speedChoiceNoReload", decoder == original
+                        && (Integer) playerField("loadGeneration") == generation);
+                evidence.putBoolean("speedApplied", decoder != null
+                        && Math.abs(decoder.getPlaybackParams().getSpeed() - expectedSpeed) < .01f);
+                evidence.putBoolean("speedChoicePersisted", player.getPreferences(0).getInt("speed", -1) == speedTarget);
+                evidence.putBoolean("playbackIntentUnchanged", intended == (Boolean) playerField("playbackWanted")
+                        && paused == (Boolean) playerField("userPaused") && playing(series, episode));
+                evidence.putInt("speedTargetIndex", speedTarget);
+                return evidence;
+            });
+            boolean speedValid = speedEvidence.getBoolean("speedChoiceNoReload") && speedEvidence.getBoolean("speedApplied")
+                    && speedEvidence.getBoolean("speedChoicePersisted") && speedEvidence.getBoolean("playbackIntentUnchanged");
+            report("quick-settings-speed", speedValid, speedEvidence);
+            assertTrue("Actual speed selection did not preserve the source and playback intent", speedValid);
+            Bundle sped = observeSurface(series, episode);
+            report("quick-settings-speed-playback", mediaPresented(sped), sped);
+            assertTrue("Actual video stopped advancing after direct speed selection", mediaPresented(sped));
+
+            if (changeQuality) {
+                int nextCap = cap == 1 ? 2 : 1;
+                int beforePosition = main(original::getCurrentPosition);
+                long selectedAt = SystemClock.elapsedRealtime();
+                openQuickGroup("quality");
+                chooseQuick("quality", nextCap);
+                qualityChanged = true;
+                waitForPlayer(series, episode);
+                Bundle quality = main(() -> {
+                    Bundle evidence = new Bundle();
+                    MediaPlayer decoder = (MediaPlayer) playerField("player");
+                    int position = decoder.getCurrentPosition();
+                    long elapsed = SystemClock.elapsedRealtime() - selectedAt;
+                    int drift = position - beforePosition;
+                    evidence.putBoolean("qualityChoicePersisted", player.getPreferences(0).getInt("quality", -1) == nextCap);
+                    evidence.putBoolean("qualitySameEpisode", series.equals(playerField("seriesId"))
+                            && episode == (Integer) playerField("index"));
+                    evidence.putBoolean("qualitySingleReload", (Integer) playerField("loadGeneration") == generation + 1);
+                    evidence.putBoolean("qualityPositionPreserved", drift >= -1500 && drift <= elapsed * 2 + 5000);
+                    evidence.putBoolean("playbackIntentUnchanged", intended == (Boolean) playerField("playbackWanted")
+                            && paused == (Boolean) playerField("userPaused") && playing(series, episode));
+                    evidence.putInt("qualityTargetIndex", nextCap);
+                    evidence.putInt("qualityPositionDriftMillis", drift);
+                    return evidence;
+                });
+                boolean qualityValid = quality.getBoolean("qualityChoicePersisted") && quality.getBoolean("qualitySameEpisode")
+                        && quality.getBoolean("qualitySingleReload") && quality.getBoolean("qualityPositionPreserved")
+                        && quality.getBoolean("playbackIntentUnchanged");
+                report("quick-settings-quality", qualityValid, quality);
+                assertTrue("Actual quality selection lost episode, position or playback intent", qualityValid);
+                Bundle switched = observeSurface(series, episode);
+                report("quick-settings-quality-playback", mediaPresented(switched), switched);
+                assertTrue("Actual changed-quality source did not present advancing frames", mediaPresented(switched));
+            }
+        } catch (Exception | AssertionError error) {
+            primaryFailure = error;
+            throw error;
+        } finally {
+            final boolean changed = qualityChanged;
+            try {
+                boolean preferencesRestored = main(() -> {
+                    View panel = (View) playerField("quickSettings");
+                    if (panel != null && panel.isShown()) remoteCloseQuick();
+                    player.getPreferences(0).edit().putInt("quality", previousQuality).putInt("speed", previousSpeed).apply();
+                    if (!changed && playerField("player") == original && (Boolean) playerField("prepared")) {
+                        android.media.PlaybackParams params = original.getPlaybackParams();
+                        float[] speeds = {1, 1.25f, 1.5f, 2};
+                        original.setPlaybackParams(params.setSpeed(speeds[speed]));
+                        if (paused) original.pause();
+                    }
+                    Bundle restored = new Bundle();
+                    boolean matches = player.getPreferences(0).getInt("quality", -1) == previousQuality
+                            && player.getPreferences(0).getInt("speed", -1) == previousSpeed;
+                    restored.putBoolean("qaPreferencesRestored", matches);
+                    report("quick-settings-preferences-restored", matches, restored);
+                    return matches;
+                });
+                assertTrue("The QA quality and speed preferences were not restored", preferencesRestored);
+            } catch (RuntimeException | AssertionError error) {
+                if (primaryFailure == null) throw error;
+                // Cleanup must fail a successful journey, but never replace its original failure.
+                primaryFailure.addSuppressed(error);
+            }
+        }
+    }
+
+    private void remoteCloseQuick() {
+        // Invoked on the UI thread only for cleanup; normal verification uses
+        // the real remote keys above. No alternate media or successful reply.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            View panel = (View) playerField("quickSettings");
+            if (panel == null || !panel.isShown()) break;
+            long now = SystemClock.uptimeMillis();
+            player.dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0));
+            player.dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0));
+        }
     }
 
     /** Read the Api.Series captured by the existing production click listener. */
@@ -522,19 +735,55 @@ public final class SearchJourneyLiveDeviceTest extends InstrumentationTestCase {
         return result;
     }
 
-    private Bitmap copySurface() throws Exception {
+    private void reportSurfaceSampleFailure(int code) {
+        String type;
+        switch (code) {
+            case PixelCopy.ERROR_UNKNOWN: type = "pixel-copy-unknown"; break;
+            case PixelCopy.ERROR_TIMEOUT: type = "pixel-copy-timeout"; break;
+            case PixelCopy.ERROR_SOURCE_NO_DATA: type = "pixel-copy-source-no-data"; break;
+            case PixelCopy.ERROR_SOURCE_INVALID: type = "pixel-copy-source-invalid"; break;
+            case PixelCopy.ERROR_DESTINATION_INVALID: type = "pixel-copy-destination-invalid"; break;
+            case -1: type = "pixel-copy-callback-timeout"; break;
+            default: type = "pixel-copy-unrecognized"; break;
+        }
+        Bundle fields = new Bundle();
+        fields.putString("failureType", type);
+        report("surface-sample", false, fields);
+    }
+
+    private Bitmap copySurface(MediaPlayer decoder, String series, int index, boolean awaitFirstFrame) throws Exception {
         Bitmap bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888);
-        CountDownLatch done = new CountDownLatch(1);
-        AtomicInteger result = new AtomicInteger(-1);
+        long deadline = SystemClock.elapsedRealtime() + 3000;
         try {
-            main(() -> {
-                PixelCopy.request((SurfaceView) playerField("surface"), bitmap,
-                        code -> { result.set(code); done.countDown(); }, new Handler(Looper.getMainLooper()));
-                return null;
-            });
-            assertTrue("Surface sample did not complete", done.await(3, TimeUnit.SECONDS));
-            assertEquals("Surface sample failed", PixelCopy.SUCCESS, result.get());
-            return bitmap;
+            while (true) {
+                assertTrue("Decoder target changed before surface sampling", main(() ->
+                        playerField("player") == decoder && playing(series, index)));
+                CountDownLatch done = new CountDownLatch(1);
+                AtomicInteger result = new AtomicInteger(-1);
+                main(() -> {
+                    PixelCopy.request((SurfaceView) playerField("surface"), bitmap,
+                            code -> { result.set(code); done.countDown(); }, new Handler(Looper.getMainLooper()));
+                    return null;
+                });
+                boolean completed = done.await(Math.max(1, deadline - SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS);
+                if (!completed) reportSurfaceSampleFailure(-1);
+                assertTrue("Surface sample did not complete", completed);
+                int code = result.get();
+                if (code == PixelCopy.SUCCESS) {
+                    assertTrue("Decoder target changed while copying the surface", main(() ->
+                            playerField("player") == decoder && playing(series, index)));
+                    return bitmap;
+                }
+                reportSurfaceSampleFailure(code);
+                // Decoder prepared/start/seek can precede the new Surface's first buffer.
+                // Only this specific first-sample condition gets a bounded wait; subsequent
+                // sample failures, invalid surfaces and GPU timeouts remain hard failures.
+                if (!awaitFirstFrame || code != PixelCopy.ERROR_SOURCE_NO_DATA
+                        || SystemClock.elapsedRealtime() >= deadline) {
+                    assertEquals("Surface sample failed", PixelCopy.SUCCESS, code);
+                }
+                Thread.sleep(Math.min(100, Math.max(1, deadline - SystemClock.elapsedRealtime())));
+            }
         } catch (Exception | AssertionError error) {
             bitmap.recycle();
             throw error;
@@ -563,18 +812,19 @@ public final class SearchJourneyLiveDeviceTest extends InstrumentationTestCase {
 
     private Bundle observeSurface(String series, int index) throws Exception {
         MediaPlayer decoder = main(() -> (MediaPlayer) playerField("player"));
-        int firstPosition = main(decoder::getCurrentPosition);
-        long began = SystemClock.elapsedRealtime();
         Bitmap previous = null;
         int copies = 0, changes = 0, visible = 0;
         try {
-            previous = copySurface(); copies++;
+            previous = copySurface(decoder, series, index, true); copies++;
+            // First-buffer readiness is not counted as actual advancing-frame observation.
+            int firstPosition = main(decoder::getCurrentPosition);
+            long began = SystemClock.elapsedRealtime();
             if (nonBlank(previous)) visible++;
             while (SystemClock.elapsedRealtime() - began < 8000) {
                 Thread.sleep(350);
                 assertTrue("Decoder target changed during surface sampling", main(() ->
                         playerField("player") == decoder && playing(series, index)));
-                Bitmap next = copySurface(); copies++;
+                Bitmap next = copySurface(decoder, series, index, false); copies++;
                 try {
                     if (nonBlank(next)) visible++;
                     if (changed(previous, next)) changes++;

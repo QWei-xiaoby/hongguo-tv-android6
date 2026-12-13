@@ -16,7 +16,8 @@ PACKAGE = 'cn.hongguo.tv.offline.qa'
 RUNNER = 'android.test.InstrumentationTestRunner'
 SUITES = ('ui.SearchAndFocus', 'ui.CatalogRefresh', 'ui.Rankings', 'ui.HomeResume',
           'cache.HistoryStore', 'account.FavoriteContract', 'ui.AccountRemote',
-          'ui.AccountForm', 'ui.AccountQrUi', 'ui.PlayerControls', 'ui.PlayerSeason')
+          'ui.AccountForm', 'ui.AccountQrUi', 'ui.PlayerControls', 'ui.PlayerSeason',
+          'ui.SearchGrid', 'ui.PlayerQuickSettings')
 
 
 def require(condition, message):
@@ -89,6 +90,21 @@ def rank_geometry_progress(record, cls):
             and all(re.fullmatch(patterns[field[1]], field[2]) for field in fields))
 
 
+def search_geometry_progress(record, cls):
+    """Only this fixture's fixed geometry status may be ignored as a non-result."""
+    if cls != 'cn.hongguo.tv.ui.SearchGridDeviceTest':
+        return False
+    patterns = {'searchGridProbe': r'viewport-v1', 'resultCount': r'\d{1,5}',
+                'viewportWidth': r'\d{1,6}', 'viewportHeight': r'\d{1,6}',
+                'firstCardWidth': r'\d{1,6}', 'firstCardHeight': r'\d{1,6}',
+                'fullyVisibleCards': r'\d{1,5}'}
+    fields = [re.fullmatch(r'INSTRUMENTATION_STATUS: ([A-Za-z][A-Za-z0-9]*)=(.*)', line)
+              for line in record.splitlines()]
+    return (len(fields) == len(patterns) and all(fields)
+            and {field[1] for field in fields} == set(patterns)
+            and all(re.fullmatch(patterns[field[1]], field[2]) for field in fields))
+
+
 def parse_results(log, cls, expected):
     # Match complete fields and terminal records. Never persist the raw device output.
     passed, failures, started, finished = [], [], set(), set()
@@ -106,7 +122,8 @@ def parse_results(log, cls, expected):
             tests = re.findall(r'(?m)^INSTRUMENTATION_STATUS: test=(.*)$', record)
             classes = re.findall(r'(?m)^INSTRUMENTATION_STATUS: class=(.*)$', record)
             if (status and status[1] == '2' and not tests and not classes
-                    and not end_codes and not summaries and rank_geometry_progress(record, cls)):
+                    and not end_codes and not summaries
+                    and (rank_geometry_progress(record, cls) or search_geometry_progress(record, cls))):
                 continue
             if (not status or len(tests) != 1 or tests[0] not in expected or classes != [cls]
                     or end_codes or summaries or tests[0] in finished):

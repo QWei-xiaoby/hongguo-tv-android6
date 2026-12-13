@@ -16,6 +16,7 @@ import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -44,9 +45,9 @@ import cn.hongguo.tv.cache.SeasonRepository;
  * 电视遥控器交互：
  *   确定 / 播放暂停 —— 暂停或继续
  *   左 / 右        —— 快退 / 快进 10 秒
- *   上 / 下        —— 上一集 / 下一集
- *   菜单键 / M     —— 清晰度切换（在可选档位间循环）
- *   返回           —— 退出（自动保存进度）
+ *   上 / 菜单 / M  —— 底部快捷设置，不暂停视频
+ *   下             —— 选集
+ *   设置打开时左右选项目，确定直接选档；返回逐层收起后才退出播放。
  *
  * 为什么用 MediaPlayer 而不是 ExoPlayer：
  *   包体约束。解密后已是标准 mp4（hvc1 + mp4a），系统解码器够用。
@@ -116,7 +117,14 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
     private boolean forceFlush;
     private boolean autoplay=true;
     private boolean foreground;
-    private android.app.AlertDialog playbackMenu;
+    private LinearLayout quickSettings, quickCategories, quickOptions;
+    private HorizontalScrollView quickCategoryScroll;
+    private HorizontalScrollView quickOptionScroll;
+    private TextView quickHint;
+    private final List<TextView> quickButtons = new ArrayList<>();
+    private final List<TextView> quickChoices = new ArrayList<>();
+    private String quickGroup = "";
+    private int quickRoutedKey;
     private android.app.AlertDialog episodePicker;
     private android.app.AlertDialog seasonPicker;
     private TextView seasonsView;
@@ -342,8 +350,8 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
         qbg.setCornerRadius(dp(10));
         qbg.setColor(0xDD263750);
         qualityView.setBackground(qbg);
-        // 只响应触摸（手机/盒子用鼠标），遥控器走菜单键
-        qualityView.setOnClickListener(v -> showPlaybackMenu());
+        // 点击当前画质直接显示全部档位；遥控器上键进入同一快捷条。
+        qualityView.setOnClickListener(v -> { showPlaybackMenu(); showQuickOptions("quality"); });
         LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -390,7 +398,7 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 4);
         overlay.addView(bar, blp);
-        TextView hint=TvUi.text(this,"确定  暂停/继续    左右  快进退    上  播放设置    下  选集",13,TvUi.DIM);
+        TextView hint=TvUi.text(this,"确定  暂停/继续    左右  快进退    上/菜单  快捷设置    下  选集",13,TvUi.DIM);
         hint.setPadding(0,dp(12),0,0);overlay.addView(hint);
 
         // bottomBar 自己必须贴底。
@@ -405,7 +413,304 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
         barLp.gravity = Gravity.BOTTOM;
         root.addView(bottomBar, barLp);
 
+        buildQuickSettings(root);
+
         setContentView(root);
+    }
+
+    /** A two-row, bottom-anchored control surface, never a dimming modal window. */
+    private void buildQuickSettings(FrameLayout root) {
+        quickSettings = TvUi.column(this);
+        quickSettings.setTag("player-quick-settings");
+        quickSettings.setPadding(dp(48), dp(10), dp(48), dp(24));
+        quickSettings.setBackgroundColor(0xE60D1523);
+        quickSettings.setVisibility(View.GONE);
+        quickCategories = TvUi.row(this);
+        quickCategories.setTag("player-quick-categories");
+        for (String group : new String[]{"quality", "speed", "aspect", "autoplay", "episodes", "seasons", "favorite", "return"}) {
+            TextView button = TvUi.button(this, "", false, () -> selectQuickCategory(group));
+            button.setTag("player-quick:" + group);
+            button.setTextSize(12);
+            button.setMaxLines(2);
+            button.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            button.setPadding(dp(6), 0, dp(6), 0);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(88), ViewGroup.LayoutParams.WRAP_CONTENT);
+            params.setMargins(0, 0, "return".equals(group) ? 0 : dp(6), 0);
+            quickCategories.addView(button, params);
+            quickButtons.add(button);
+        }
+        quickCategoryScroll = new HorizontalScrollView(this);
+        quickCategoryScroll.setTag("player-quick-category-scroll");
+        quickCategoryScroll.setFocusable(false);
+        quickCategoryScroll.setHorizontalScrollBarEnabled(false);
+        quickCategoryScroll.setFillViewport(true);
+        quickCategoryScroll.setSmoothScrollingEnabled(false);
+        quickCategoryScroll.addView(quickCategories, new FrameLayout.LayoutParams(-1, -2));
+        quickCategoryScroll.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (r - l != oldR - oldL) layoutQuickCategories();
+        });
+        quickSettings.addView(quickCategoryScroll, new LinearLayout.LayoutParams(-1, -2));
+        quickOptions = TvUi.row(this);
+        quickOptions.setTag("player-quick-options");
+        quickOptions.setVisibility(View.GONE);
+        quickOptionScroll = new HorizontalScrollView(this);
+        quickOptionScroll.setTag("player-quick-option-scroll");
+        quickOptionScroll.setFocusable(false);
+        quickOptionScroll.setHorizontalScrollBarEnabled(false);
+        quickOptionScroll.setFillViewport(true);
+        quickOptionScroll.setSmoothScrollingEnabled(false);
+        quickOptionScroll.setVisibility(View.GONE);
+        quickOptionScroll.addView(quickOptions, new FrameLayout.LayoutParams(-1, -2));
+        quickOptionScroll.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (r - l != oldR - oldL) layoutQuickOptions();
+        });
+        LinearLayout.LayoutParams optionParams = new LinearLayout.LayoutParams(-1, -2);
+        optionParams.topMargin = dp(8);
+        quickSettings.addView(quickOptionScroll, optionParams);
+        quickHint = TvUi.text(this, "左右选设置 · 确定选档 · 返回回画面", 12, TvUi.DIM);
+        quickHint.setTag("player-quick-hint");
+        quickHint.setMaxLines(2);
+        quickHint.setPadding(0, dp(8), 0, 0);
+        quickSettings.addView(quickHint, new LinearLayout.LayoutParams(-1, -2));
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        root.addView(quickSettings, params);
+        updateQuickLabels();
+    }
+
+    private boolean quickSettingsVisible() {
+        return quickSettings != null && quickSettings.getVisibility() == View.VISIBLE;
+    }
+
+    private void updateQuickLabels() {
+        if (quickButtons.isEmpty()) return;
+        String actual = actualDefinition == null ? "" : actualDefinition;
+        String[] labels = {"清晰度\n" + CAP_NAMES[capIndex], "倍速\n" + trimSpeed() + "×",
+                "画面\n" + MODE_NAMES[aspectMode], "连播\n" + (autoplay ? "开启" : "关闭"),
+                "选集\n第 " + (episodes.isEmpty() ? 1 : episodes.get(index).num) + " 集",
+                "全部季", favoriteBusy ? "追剧\n确认中" : favorited ? "已追剧" : "追剧", "返回播放"};
+        for (int i = 0; i < quickButtons.size(); i++) {
+            TextView button = quickButtons.get(i);
+            button.setText(labels[i]);
+            button.setContentDescription(labels[i].replace('\n', ' '));
+        }
+        layoutQuickCategories();
+        layoutQuickOptions();
+        if ("quality".equals(quickGroup)) quickHint.setText("选择画质上限 · 当前画面 "
+                + (actual.isEmpty() ? "正在准备" : actual) + "，实际以片源和设备解码能力为准");
+        else if ("speed".equals(quickGroup)) quickHint.setText("左右直接选倍速 · 确定应用 · 不重新取流");
+        else if ("aspect".equals(quickGroup)) quickHint.setText("适应保留完整画面 · 填充可裁边 · 拉伸铺满");
+        else if ("autoplay".equals(quickGroup)) quickHint.setText("直接选择自动连播状态 · 当前剧集继续播放");
+        else quickHint.setText("左右选设置 · 确定选档 · 返回回画面");
+    }
+
+    /** Keep all eight controls visible on a TV; narrow/large-font stages scroll the same single row. */
+    private void layoutQuickCategories() {
+        if (quickCategoryScroll == null || quickButtons.isEmpty()) return;
+        int width = quickCategoryScroll.getWidth() - quickCategoryScroll.getPaddingLeft()
+                - quickCategoryScroll.getPaddingRight();
+        if (width <= 0) return;
+        int gap = dp(6), minimumWidth = dp(88), minimumHeight = dp(44);
+        for (TextView button : quickButtons) {
+            float textWidth = 0;
+            for (String line : button.getText().toString().split("\\n", -1))
+                textWidth = Math.max(textWidth, button.getPaint().measureText(line));
+            minimumWidth = Math.max(minimumWidth, (int) Math.ceil(textWidth)
+                    + button.getCompoundPaddingLeft() + button.getCompoundPaddingRight());
+            android.graphics.Paint.FontMetricsInt metrics = button.getPaint().getFontMetricsInt();
+            minimumHeight = Math.max(minimumHeight, (metrics.descent - metrics.ascent) * 2
+                    + button.getCompoundPaddingTop() + button.getCompoundPaddingBottom());
+        }
+        int cellWidth = Math.max(minimumWidth, (width - gap * (quickButtons.size() - 1)) / quickButtons.size());
+        int rowWidth = Math.max(width, cellWidth * quickButtons.size() + gap * (quickButtons.size() - 1));
+        ViewGroup.LayoutParams previous = quickCategories.getLayoutParams();
+        if (previous == null || previous.width != rowWidth || previous.height != ViewGroup.LayoutParams.WRAP_CONTENT)
+            quickCategories.setLayoutParams(new FrameLayout.LayoutParams(rowWidth, ViewGroup.LayoutParams.WRAP_CONTENT));
+        for (int i = 0; i < quickButtons.size(); i++) {
+            TextView button = quickButtons.get(i);
+            if (button.getMinHeight() != minimumHeight) button.setMinHeight(minimumHeight);
+            LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) button.getLayoutParams();
+            int margin = i + 1 == quickButtons.size() ? 0 : gap;
+            if (params.width != cellWidth || params.height != ViewGroup.LayoutParams.WRAP_CONTENT
+                    || params.weight != 0f || params.rightMargin != margin) {
+                params = new LinearLayout.LayoutParams(cellWidth, ViewGroup.LayoutParams.WRAP_CONTENT);
+                params.setMargins(0, 0, margin, 0);
+                button.setLayoutParams(params);
+            }
+        }
+    }
+
+    private void selectQuickCategory(String group) {
+        if (!quickSettingsVisible() || !playbackUiActive()) return;
+        if ("episodes".equals(group)) { closeQuickSettings(); showEpisodePicker(); }
+        else if ("seasons".equals(group)) { closeQuickSettings(); showSeasonPicker(); }
+        else if ("favorite".equals(group)) { closeQuickSettings(); toggleFavorite(); }
+        else if ("return".equals(group)) closeQuickSettings();
+        else showQuickOptions(group);
+    }
+
+    /** Preserve each full direct-choice label; narrow/large fonts scroll without wrapping or cropping. */
+    private void layoutQuickOptions() {
+        if (quickOptionScroll == null || quickChoices.isEmpty()) return;
+        int width = quickOptionScroll.getWidth() - quickOptionScroll.getPaddingLeft()
+                - quickOptionScroll.getPaddingRight();
+        if (width <= 0) return;
+        int gap = dp(8), minimumWidth = dp(88), minimumHeight = dp(44);
+        for (TextView option : quickChoices) {
+            minimumWidth = Math.max(minimumWidth, (int) Math.ceil(option.getPaint().measureText(option.getText().toString()))
+                    + option.getCompoundPaddingLeft() + option.getCompoundPaddingRight());
+            android.graphics.Paint.FontMetricsInt metrics = option.getPaint().getFontMetricsInt();
+            minimumHeight = Math.max(minimumHeight, metrics.descent - metrics.ascent
+                    + option.getCompoundPaddingTop() + option.getCompoundPaddingBottom());
+        }
+        int cellWidth = Math.max(minimumWidth, (width - gap * (quickChoices.size() - 1)) / quickChoices.size());
+        int rowWidth = Math.max(width, cellWidth * quickChoices.size() + gap * (quickChoices.size() - 1));
+        ViewGroup.LayoutParams previous = quickOptions.getLayoutParams();
+        if (previous == null || previous.width != rowWidth || previous.height != ViewGroup.LayoutParams.WRAP_CONTENT)
+            quickOptions.setLayoutParams(new FrameLayout.LayoutParams(rowWidth, ViewGroup.LayoutParams.WRAP_CONTENT));
+        for (int i = 0; i < quickChoices.size(); i++) {
+            TextView option = quickChoices.get(i);
+            if (option.getMinHeight() != minimumHeight) option.setMinHeight(minimumHeight);
+            LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) option.getLayoutParams();
+            int margin = i + 1 == quickChoices.size() ? 0 : gap;
+            if (params.width != cellWidth || params.height != ViewGroup.LayoutParams.WRAP_CONTENT
+                    || params.weight != 0f || params.rightMargin != margin) {
+                params = new LinearLayout.LayoutParams(cellWidth, ViewGroup.LayoutParams.WRAP_CONTENT);
+                params.setMargins(0, 0, margin, 0);
+                option.setLayoutParams(params);
+            }
+        }
+    }
+
+    private void showQuickOptions(String group) {
+        if (!quickSettingsVisible()) return;
+        String[] labels;
+        int selected;
+        if ("quality".equals(group)) { labels = CAP_NAMES; selected = capIndex; }
+        else if ("speed".equals(group)) { labels = new String[]{"1×", "1.25×", "1.5×", "2×"}; selected = speedIndex; }
+        else if ("aspect".equals(group)) { labels = MODE_NAMES; selected = aspectMode; }
+        else if ("autoplay".equals(group)) { labels = new String[]{"开启连播", "关闭连播"}; selected = autoplay ? 0 : 1; }
+        else return;
+        quickGroup = group;
+        quickOptions.removeAllViews(); quickChoices.clear();
+        for (int i = 0; i < labels.length; i++) {
+            final int choice = i;
+            TextView option = TvUi.tab(this, labels[i] + (i == selected ? " · 已选" : ""),
+                    i == selected, () -> applyQuickChoice(group, choice));
+            option.setTag("player-option:" + group + ":" + i);
+            option.setTextSize(14); option.setMaxLines(1);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(88), ViewGroup.LayoutParams.WRAP_CONTENT);
+            params.setMargins(0, 0, i + 1 == labels.length ? 0 : dp(8), 0);
+            quickOptions.addView(option, params); quickChoices.add(option);
+        }
+        quickOptions.setVisibility(View.VISIBLE);
+        quickOptionScroll.setVisibility(View.VISIBLE);
+        updateQuickLabels();
+        quickChoices.get(selected).requestFocus();
+    }
+
+    private void applyQuickChoice(String group, int choice) {
+        if (!quickSettingsVisible() || !playbackUiActive()) return;
+        closeQuickSettings();
+        if ("quality".equals(group)) selectQuality(choice);
+        else if ("speed".equals(group)) selectSpeed(choice);
+        else if ("aspect".equals(group)) selectAspect(choice);
+        else if ("autoplay".equals(group) && autoplay != (choice == 0)) toggleAutoplay();
+    }
+
+    private void closeQuickSettings() {
+        if (quickSettings == null) return;
+        boolean wasOpen = quickSettingsVisible();
+        quickSettings.setVisibility(View.GONE);
+        quickOptions.removeAllViews(); quickOptions.setVisibility(View.GONE); quickChoices.clear();
+        quickOptionScroll.setVisibility(View.GONE);
+        quickGroup = "";
+        if (wasOpen && overlay != null) {
+            boolean playing = false;
+            try { playing = prepared && player != null && !userPaused && player.isPlaying(); }
+            catch (IllegalStateException ignored) { }
+            // Closing settings on normal playback clears the picture. Loading,
+            // failed preparation or a deliberate pause must retain its feedback.
+            overlay.animate().cancel(); overlay.setVisibility(View.VISIBLE); overlay.setAlpha(playing ? 0f : 1f);
+        }
+        ui.removeCallbacks(hideOverlay);
+    }
+
+    private boolean quickKey(int code, KeyEvent event) {
+        if (!quickSettingsVisible()) return false;
+        switch (code) {
+            case KeyEvent.KEYCODE_BACK:
+                if (event.getRepeatCount() != 0) return true;
+                if (!quickGroup.isEmpty()) {
+                    String group = quickGroup;
+                    quickOptions.removeAllViews(); quickOptions.setVisibility(View.GONE); quickChoices.clear();
+                    quickOptionScroll.setVisibility(View.GONE);
+                    quickGroup = ""; updateQuickLabels();
+                    View category = quickSettings.findViewWithTag("player-quick:" + group);
+                    if (category != null) category.requestFocus();
+                } else closeQuickSettings();
+                return true;
+            case KeyEvent.KEYCODE_MENU:
+            case KeyEvent.KEYCODE_M:
+                if (event.getRepeatCount() == 0) closeQuickSettings();
+                return true;
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                List<TextView> row = quickChoices.contains(getCurrentFocus()) ? quickChoices : quickButtons;
+                int position = row.indexOf(getCurrentFocus());
+                if (position < 0) position = 0;
+                position = Math.max(0, Math.min(row.size() - 1, position + (code == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1)));
+                row.get(position).requestFocus();
+                return true;
+            case KeyEvent.KEYCODE_DPAD_UP:
+                if (!quickGroup.isEmpty()) {
+                    View category = quickSettings.findViewWithTag("player-quick:" + quickGroup);
+                    if (category != null) category.requestFocus();
+                }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                if (event.getRepeatCount() != 0) return true;
+                if (quickChoices.contains(getCurrentFocus())) closeQuickSettings();
+                else {
+                    View focus = getCurrentFocus();
+                    if (focus != null && focus.getTag() instanceof String) {
+                        String group = ((String) focus.getTag()).substring("player-quick:".length());
+                        if (group.equals(quickGroup) && !quickChoices.isEmpty()) {
+                            for (TextView choice : quickChoices) if (choice.isSelected()) { choice.requestFocus(); break; }
+                        } else selectQuickCategory(group);
+                    }
+                }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+            case KeyEvent.KEYCODE_BUTTON_A:
+            case KeyEvent.KEYCODE_BUTTON_SELECT:
+                if (event.getRepeatCount() == 0) {
+                    View focus = getCurrentFocus();
+                    if (focus != null && (quickButtons.contains(focus) || quickChoices.contains(focus))) focus.performClick();
+                }
+                return true;
+            default: return false;
+        }
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_UP && event.getKeyCode() == quickRoutedKey) {
+            quickRoutedKey = 0;
+            return true;
+        }
+        if (quickSettingsVisible()) {
+            int code = event.getKeyCode();
+            if (event.getAction() == KeyEvent.ACTION_DOWN && quickKey(code, event)) { quickRoutedKey = code; return true; }
+            if (event.getAction() == KeyEvent.ACTION_UP && (code == KeyEvent.KEYCODE_BACK
+                    || code == KeyEvent.KEYCODE_MENU || code == KeyEvent.KEYCODE_M
+                    || code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT
+                    || code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN
+                    || code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
+                    || code == KeyEvent.KEYCODE_NUMPAD_ENTER || code == KeyEvent.KEYCODE_BUTTON_A
+                    || code == KeyEvent.KEYCODE_BUTTON_SELECT)) return true;
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     private TextView overlayAction(String label, Runnable action) {
@@ -737,12 +1042,18 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
 
     /** 切换画面比例模式。选择会记住，下次播放自动沿用。 */
     private void cycleAspect() {
-        aspectMode = (aspectMode + 1) % MODE_NAMES.length;
+        selectAspect((aspectMode + 1) % MODE_NAMES.length);
+    }
+
+    private void selectAspect(int selected) {
+        if (selected < 0 || selected >= MODE_NAMES.length || selected == aspectMode) return;
+        aspectMode = selected;
         progress.saveAspectMode(aspectMode);
         if (lastVideoW > 0) {
             applyAspect(lastVideoW, lastVideoH);
         }
         setStatus("画面：" + MODE_NAMES[aspectMode]);
+        updateQuickLabels();
     }
 
     /** 计算续播起点。duration 未知时按 0 处理。 */
@@ -1092,7 +1403,7 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
         ++favoriteGeneration;
         if (episodePicker != null) { episodePicker.dismiss(); episodePicker = null; }
         if (seasonPicker != null) { seasonPicker.dismiss(); seasonPicker = null; }
-        if (playbackMenu != null) { playbackMenu.dismiss(); playbackMenu = null; }
+        closeQuickSettings();
         releasePlayer();
         seriesId = target.season.series.seriesId;
         seriesTitle = target.season.series.title;
@@ -1121,7 +1432,7 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
     private static final long OVERLAY_HIDE_MS = 3000;
 
     private final Runnable hideOverlay = () -> {
-        if (overlay == null || player == null || !prepared || !foreground || userPaused) return;
+        if (overlay == null || quickSettingsVisible() || player == null || !prepared || !foreground || userPaused) return;
         try {
             if (player.isPlaying()) overlay.animate().alpha(0f).setDuration(250).start();
         } catch (IllegalStateException ignored) { }
@@ -1130,6 +1441,7 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
     /** 播放开始后隐藏叠加层；播放控制操作会重新显示。 */
     private void scheduleHideOverlay() {
         ui.removeCallbacks(hideOverlay);
+        if (quickSettingsVisible()) return;
         // 暂停时不自动隐藏：用户暂停通常就是想看进度/切清晰度，
         // 3 秒后把界面藏起来反而碍事。
         if (player != null && prepared) {
@@ -1145,6 +1457,7 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
 
     /** 显示叠加层并重置隐藏计时。 */
     private void showOverlay() {
+        if (quickSettingsVisible()) { updateQuickLabels(); return; }
         if (overlay != null) {
             overlay.animate().alpha(1f).setDuration(150).start();
         }
@@ -1153,6 +1466,8 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
 
     private void fail(String msg) {
         setStatus("✗ " + msg);
+        if (quickSettingsVisible()) quickHint.setText("播放准备失败 · 返回查看状态");
+        else showOverlay();
     }
 
     private void setStatus(String s) {
@@ -1182,20 +1497,22 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
 
     /** 切下一档清晰度并从当前位置续播。 */
     private void cycleQuality() {
-        capIndex = (capIndex + 1) % CAPS.length;
+        selectQuality((capIndex + 1) % CAPS.length);
+    }
+
+    /** Direct target choice: choosing the current cap never reloads the source. */
+    private void selectQuality(int selected) {
+        if (selected < 0 || selected >= CAPS.length || selected == capIndex) return;
+        long at = currentPlaybackPosition();
+        capIndex = selected;
         getPreferences(0).edit().putInt("quality",capIndex).apply();
-        long at = 0;
-        try {
-            if (player != null && prepared) {
-                at = player.getCurrentPosition();
-            }
-        } catch (Throwable ignored) {
-        }
+        actualDefinition = "";
         setStatus("切换到 " + CAP_NAMES[capIndex] + "…");
         updateQualityLabel();
         // 换档后缓存键变了，会重新下载解密；位置靠进度记忆带过去
         requestedStartPosition=at;
         play(index);
+        showOverlay();
     }
 
     /** 刷新清晰度标签。actualDefinition 是实际选中的档位（可能因设备能力降级）。 */
@@ -1206,14 +1523,22 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
         String text = actualDefinition != null && !actualDefinition.isEmpty()
                 ? actualDefinition : CAP_NAMES[capIndex];
         qualityView.setText("清晰度 " + text);
+        updateQuickLabels();
     }
 
     /** 切下一档倍速。 */
     private void cycleSpeed() {
-        speedIndex = (speedIndex + 1) % SPEEDS.length;
+        selectSpeed((speedIndex + 1) % SPEEDS.length);
+    }
+
+    private void selectSpeed(int selected) {
+        if (selected < 0 || selected >= SPEEDS.length || selected == speedIndex) return;
+        speedIndex = selected;
         getPreferences(0).edit().putInt("speed",speedIndex).apply();
         applySpeed();
         setStatus("倍速 " + trimSpeed() + "×");
+        updateQuickLabels();
+        showOverlay();
     }
 
     // ------------------------------------------------------------ 收藏
@@ -1278,12 +1603,14 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
         // 已收藏用品牌红，未收藏用中性灰 —— 一眼能看出状态
         g.setColor(favorited ? 0xCC735B35 : 0xDD263750);
         favView.setBackground(g);
+        updateQuickLabels();
     }
 
     // ------------------------------------------------------------ 遥控器
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (quickKey(keyCode, event)) return true;
         // 只有播放器处理的操作显示反馈，不因系统或未知按键遮挡画面。
         switch (keyCode) {
             case KeyEvent.KEYCODE_DPAD_CENTER:
@@ -1337,9 +1664,14 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
 
     private void showPlaybackMenu(){
         if (!playbackUiActive()) return;
-        if(playbackMenu!=null&&playbackMenu.isShowing())return;
-        String[] items={"选集 · 当前第 "+episodes.get(index).num+" 集","全部季","清晰度 · "+(actualDefinition.isEmpty()?CAP_NAMES[capIndex]:actualDefinition),"倍速 · "+trimSpeed()+"×","画面 · "+MODE_NAMES[aspectMode],autoplay?"关闭自动连播":"开启自动连播",favorited?"取消追剧":"加入追剧"};
-        playbackMenu=new android.app.AlertDialog.Builder(this).setTitle("播放设置").setItems(items,(d,which)->{switch(which){case 0:showEpisodePicker();break;case 1:showSeasonPicker();break;case 2:cycleQuality();break;case 3:cycleSpeed();break;case 4:cycleAspect();break;case 5:toggleAutoplay();break;case 6:toggleFavorite();break;}}).setNegativeButton("返回播放",null).show();
+        if (quickSettingsVisible()) return;
+        ui.removeCallbacks(hideOverlay);
+        overlay.animate().cancel(); overlay.setAlpha(0f); overlay.setVisibility(View.GONE);
+        quickOptions.removeAllViews(); quickOptions.setVisibility(View.GONE); quickChoices.clear(); quickGroup = "";
+        quickOptionScroll.setVisibility(View.GONE);
+        updateQuickLabels();
+        quickSettings.setVisibility(View.VISIBLE);
+        quickButtons.get(0).requestFocus();
     }
 
     private void toggleAutoplay() {
@@ -1352,6 +1684,7 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
                 seasonPlayback.armCompletion(); } catch (IllegalStateException ignored) { }
         } else checkSeasonTail();
         setStatus(autoplay ? "自动连播已开启" : "自动连播已关闭");
+        updateQuickLabels();
     }
     private void showEpisodePicker(){
         if (!playbackUiActive() || episodePicker != null && episodePicker.isShowing()) return;
@@ -1497,6 +1830,7 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
 
     @Override
     protected void onPause() {
+        closeQuickSettings();
         foreground=false;
         cancelEpisodePreparation();
         cancelNextEpisode();
@@ -1549,7 +1883,7 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
         flushProgress();
         ui.removeCallbacksAndMessages(null);
         if (overlay != null) overlay.animate().cancel();
-        if (playbackMenu != null) playbackMenu.dismiss();
+        closeQuickSettings();
         if (episodePicker != null) episodePicker.dismiss();
         if (seasonPicker != null) seasonPicker.dismiss();
         releasePlayer();
