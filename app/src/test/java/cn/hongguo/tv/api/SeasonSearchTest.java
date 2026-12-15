@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import cn.hongguo.tv.account.DeviceIdentity;
 
 import static org.junit.Assert.*;
 
@@ -142,5 +143,24 @@ public class SeasonSearchTest {
         assertEquals(1, calls.get());
         assertEquals(1, SeasonSearch.find("合成", source).size());
         assertEquals(2, calls.get());
+    }
+
+    @Test public void uncommittedIdentityIsNeverConvertedIntoGenericSeasonFailure() throws Exception {
+        DeviceIdentity.IdentityNotReadyException pending =
+                new DeviceIdentity.IdentityNotReadyException("PENDING_REGISTER");
+        AtomicInteger calls = new AtomicInteger();
+        SeasonSearch.Source source = query -> {
+            calls.incrementAndGet();
+            throw pending;
+        };
+        try {
+            SeasonSearch.find("春风", source);
+            fail("Identity readiness must remain retryable for season search");
+        } catch (DeviceIdentity.IdentityNotReadyException actual) {
+            assertSame(pending, actual);
+            assertEquals("设备身份初始化中，请重试", actual.getMessage());
+            assertEquals("PENDING_REGISTER", actual.reason());
+        }
+        assertEquals(1, calls.get());
     }
 }

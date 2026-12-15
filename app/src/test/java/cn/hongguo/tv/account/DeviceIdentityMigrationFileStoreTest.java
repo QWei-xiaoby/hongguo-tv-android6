@@ -2,6 +2,7 @@ package cn.hongguo.tv.account;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
@@ -72,7 +73,7 @@ public class DeviceIdentityMigrationFileStoreTest {
         for (String field : new String[]{"schema", "registryRevision"}) {
             File path = new File(files.newFolder(), "identity.json");
             migration(path, candidate -> true).ensureIdentity(null);
-            rewrite(path, payload -> payload.put(field, 2));
+            rewrite(path, payload -> payload.put(field, field.equals("schema") ? 2 : 99));
             assertFailure(field.equals("schema") ? "UNSUPPORTED_SCHEMA" : "UNSUPPORTED_REGISTRY_REVISION",
                     new DeviceIdentityMigration(new DeviceIdentityMigration.FileStorage(path), null, null));
         }
@@ -198,6 +199,145 @@ public class DeviceIdentityMigrationFileStoreTest {
             assertEquals(1, registrations.get());
             assertEquals(1, validations.get());
         }
+    }
+
+    @Test public void revisionOneCommittedIdentityRotatesOnlyAfterValidation() throws Exception {
+        File path = new File(files.newFolder(), "identity.json");
+        DeviceIdentityMigration.Seed oldSeed = new DeviceIdentityMigration.Seed(
+                "installation-old", "cdid-old", "request-old");
+        DeviceIdentityMigration.Identity original = new DeviceIdentityMigration(
+                new DeviceIdentityMigration.FileStorage(path),
+                seed -> new DeviceIdentityMigration.RegistrationResult("33333333", "44444444"),
+                candidate -> true, () -> oldSeed).ensureIdentity(null);
+        makeRevisionOne(path);
+        AtomicInteger registrations = new AtomicInteger();
+        AtomicInteger validations = new AtomicInteger();
+        AtomicInteger seeds = new AtomicInteger();
+        DeviceIdentityMigration.Seed rotated = new DeviceIdentityMigration.Seed(
+                "installation-v2", "cdid-v2", "request-v2");
+        DeviceIdentityMigration migration = new DeviceIdentityMigration(
+                new DeviceIdentityMigration.FileStorage(path),
+                seed -> {
+                    assertSeed(rotated, seed);
+                    registrations.incrementAndGet();
+                    return new DeviceIdentityMigration.RegistrationResult("55555555", "66666666");
+                },
+                candidate -> { validations.incrementAndGet(); return false; },
+                () -> { seeds.incrementAndGet(); return rotated; });
+        assertFailure("VALIDATION_PENDING", migration);
+        DeviceIdentityMigration.Snapshot pending;
+        try (DeviceIdentityMigration.Lease ignored =
+                     new DeviceIdentityMigration.FileStorage(path).lock()) {
+            pending = new DeviceIdentityMigration.FileStorage(path).load();
+        }
+        assertEquals(DeviceIdentityMigration.REGISTRY_REVISION, pending.registryRevision());
+        assertEquals(1, pending.migratedFromRevision());
+        assertEquals(DeviceIdentityMigration.Phase.REGISTERED, pending.phase());
+        assertEquals(original.deviceId(), pending.active().deviceId());
+        assertEquals("55555555", pending.candidate().deviceId());
+        assertNull(pending.receipt());
+        assertEquals("installation-old#1", pending.normalSessionId());
+        assertEquals("request-old", pending.coldSessionId());
+        assertEquals(1, registrations.get());
+        assertEquals(1, seeds.get());
+
+        DeviceIdentityMigration.Identity committed = new DeviceIdentityMigration(
+                new DeviceIdentityMigration.FileStorage(path),
+                seed -> { throw new AssertionError("A saved candidate cannot register again"); },
+                candidate -> {
+                    assertEquals("55555555", candidate.deviceId());
+                    assertEquals("66666666", candidate.installId());
+                    assertEquals("cdid-v2", candidate.cdid());
+                    validations.incrementAndGet();
+                    return true;
+                },
+                () -> { throw new AssertionError("A saved rotation cannot choose another seed"); })
+                .ensureIdentity(null);
+        assertEquals("55555555", committed.deviceId());
+        assertEquals("66666666", committed.installId());
+        assertEquals("cdid-v2", committed.cdid());
+        assertEquals(1, registrations.get());
+        assertEquals(2, validations.get());
+
+        DeviceIdentityMigration.Snapshot stored;
+        try (DeviceIdentityMigration.Lease ignored =
+                     new DeviceIdentityMigration.FileStorage(path).lock()) {
+            stored = new DeviceIdentityMigration.FileStorage(path).load();
+        }
+        assertEquals(DeviceIdentityMigration.Phase.COMMITTED, stored.phase());
+        assertEquals(DeviceIdentityMigration.REGISTRY_REVISION, stored.receipt().registryRevision());
+        assertEquals(1, stored.migratedFromRevision());
+        assertEquals("installation-old#1", stored.normalSessionId());
+        assertEquals("request-old", stored.coldSessionId());
+        assertEquals("55555555", noCallbacks(path).ensureIdentity(null).deviceId());
+        assertEquals(1, registrations.get());
+        assertEquals(2, validations.get());
+    }
+
+    @Test public void revisionOneRotationDoesNotRepeatAfterARegistrationFailure() throws Exception {
+        File path = new File(files.newFolder(), "identity.json");
+        new DeviceIdentityMigration(new DeviceIdentityMigration.FileStorage(path),
+                seed -> new DeviceIdentityMigration.RegistrationResult("33333333", "44444444"),
+                candidate -> true,
+                () -> new DeviceIdentityMigration.Seed("installation-old", "cdid-old", "request-old"))
+                .ensureIdentity(null);
+        makeRevisionOne(path);
+        AtomicInteger seedCalls = new AtomicInteger();
+        DeviceIdentityMigration.Seed rotated = new DeviceIdentityMigration.Seed(
+                "installation-v2", "cdid-v2", "request-v2");
+        DeviceIdentityMigration.Seed chosen = rotated;
+        DeviceIdentityMigration first = new DeviceIdentityMigration(
+                new DeviceIdentityMigration.FileStorage(path),
+                seed -> {
+                    assertSeed(rotated, seed);
+                    throw new IOException("fixture-private-register");
+                },
+                candidate -> { throw new AssertionError("Unregistered candidate cannot validate"); },
+                () -> { seedCalls.incrementAndGet(); return chosen; });
+        assertFailure("REGISTER", first);
+        DeviceIdentityMigration.Snapshot pending;
+        try (DeviceIdentityMigration.Lease ignored =
+                     new DeviceIdentityMigration.FileStorage(path).lock()) {
+            pending = new DeviceIdentityMigration.FileStorage(path).load();
+        }
+        assertEquals(DeviceIdentityMigration.Phase.PENDING, pending.phase());
+        assertEquals(DeviceIdentityMigration.REGISTRY_REVISION, pending.registryRevision());
+        assertEquals(1, pending.registrationAttempts());
+        assertEquals("33333333", pending.active().deviceId());
+        assertEquals("installation-old#1", pending.normalSessionId());
+
+        DeviceIdentityMigration.Identity committed = new DeviceIdentityMigration(
+                new DeviceIdentityMigration.FileStorage(path),
+                seed -> {
+                    assertSeed(rotated, seed);
+                    return new DeviceIdentityMigration.RegistrationResult("55555555", "66666666");
+                },
+                candidate -> true,
+                () -> { throw new AssertionError("Failed registration must retry the same rotation seed"); })
+                .ensureIdentity(null);
+        assertEquals("55555555", committed.deviceId());
+        assertEquals(1, seedCalls.get());
+        assertEquals("55555555", noCallbacks(path).ensureIdentity(null).deviceId());
+    }
+
+    @Test public void revisionOneSeedFailureLeavesTheOldCommittedSnapshotUntouched() throws Exception {
+        File path = new File(files.newFolder(), "identity.json");
+        new DeviceIdentityMigration(new DeviceIdentityMigration.FileStorage(path),
+                seed -> new DeviceIdentityMigration.RegistrationResult("33333333", "44444444"),
+                candidate -> true,
+                () -> new DeviceIdentityMigration.Seed("installation-old", "cdid-old", "request-old"))
+                .ensureIdentity(null);
+        makeRevisionOne(path);
+        byte[] before = Files.readAllBytes(path.toPath());
+        assertFailure("SEED", new DeviceIdentityMigration(
+                new DeviceIdentityMigration.FileStorage(path),
+                seed -> { throw new AssertionError("No seed was available"); },
+                candidate -> { throw new AssertionError("No candidate was registered"); },
+                () -> { throw new IOException("fixture-private-seed"); }));
+        assertArrayEquals(before, Files.readAllBytes(path.toPath()));
+        JSONObject stored = new JSONObject(new String(Files.readAllBytes(path.toPath()),
+                StandardCharsets.UTF_8));
+        assertEquals(1, new JSONObject(stored.getString("payload")).getInt("registryRevision"));
     }
 
     @Test public void invalidAttemptCountersFailClosedWithoutCallbacks() throws Exception {
@@ -344,6 +484,26 @@ public class DeviceIdentityMigrationFileStoreTest {
                 seed -> { throw new AssertionError("Invalid or committed state cannot register"); },
                 candidate -> { throw new AssertionError("Invalid or committed state cannot validate"); },
                 () -> { throw new AssertionError("Invalid or committed state cannot rotate its seed"); });
+    }
+
+    private static void assertSeed(DeviceIdentityMigration.Seed expected, DeviceIdentityMigration.Seed actual) {
+        assertEquals(expected.installationId(), actual.installationId());
+        assertEquals(expected.cdid(), actual.cdid());
+        assertEquals(expected.requestId(), actual.requestId());
+    }
+
+    /** Downgrade only the fixture metadata to the exact revision-one on-disk shape. */
+    private static void makeRevisionOne(File path) throws Exception {
+        for (File copy : new File[]{path, new File(path + ".bak")}) {
+            if (!copy.isFile()) continue;
+            rewrite(copy, payload -> {
+                payload.put("registryRevision", 1);
+                payload.getJSONObject("receipt").put("registryRevision", 1);
+                payload.remove("migratedFromRevision");
+                payload.remove("normalSessionId");
+                payload.remove("coldSessionId");
+            });
+        }
     }
 
     private static void assertFailure(String code, DeviceIdentityMigration migration) throws Exception {

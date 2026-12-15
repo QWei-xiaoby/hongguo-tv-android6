@@ -4,6 +4,10 @@
 
 **[下载 TV 安装包](https://github.com/dddmiku/hongguo-tv/releases/latest)** · [遥控器操作](#遥控器操作) · [问题反馈](https://github.com/dddmiku/hongguo-tv/issues) · [电脑版](https://github.com/dddmiku/hongguo-desktop)
 
+**1.3.19（versionCode 35）：当前播放接口、便携 V5 签名与身份迁移**
+
+播放模型优先使用当前可用的 V5 原始 JSON 多模型接口，批量 player bucket、单视频模型和 `video_tab` 已签名接口继续作为兼容回退；所有路径只接受当前请求的精确视频 ID，签名结果在发送前校验 URL、查询顺序、时间戳、摘要与安全头。本机设备身份按安装执行一次性 revision 1→2 平滑迁移，每安装仅执行一次；迁移提交前保留旧身份，提交成功后覆盖及跨版本更新复用同一记录，账号、历史、追剧、收藏和设置不清空。迁移窗口内搜索与播放只使用已提交的新身份，未就绪时提示重试，不借用旧身份或官网备用接口；账号与详情读取保持可用。新增/接入便携 V5 播放签名组件；该组件包含按 GPL-3.0-only 处理的 THL portable 参考实现衍生代码，来源、对应源码和完整许可文本见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [LICENSES/GPL-3.0-only.txt](LICENSES/GPL-3.0-only.txt)。
+
 **1.3.18：多列找剧，底部快捷设置**
 
 搜索结果和系列剧排行榜一样采用紧凑卡片，常规电视一排三部，窄窗口自动减少列数。标题、集数和观看进度都保留；左右在同排移动，上下按列切换，首排上键回到搜索。输入法弹出或窗口变化不会重查结果。
@@ -92,6 +96,14 @@ python -m unittest discover -s tools -p test_publish.py
 季测试分为受控播放器集成、真实详情与真实解码续季三个入口，运行前自动将媒体音量设为零。真实解码测试要求独立 `.qa` 未登录，使用多季作品验证从季末自动进入下一季首集，并核对旧季进度归属；受控测试通过不等于真实媒体解码通过。报告固定写入 `_work/season-device/`，本轮结果和设备范围见 [验收记录](docs/verification.md)。
 
 1.3.0 已通过 63 项 JVM 测试、4 项发布合同和 31 项静音设备测试，包含真实自动续季与播放器重建后恢复第二季。原签名覆盖安装保留已登录账号、1419 条完整历史、3 部收藏和设置，设备实际安装包与正式构建字节一致。
+
+1.3.19 的自动测试规模、已确认实现事实及仍待主控最终填写/执行的源文件扫描、APK 构建/签名、ARM32/ARM64 设备与实体电视验收见 [验收记录](docs/verification.md)；未运行项不记为已验证。
+
+## 许可、来源与兼容性说明
+
+新增/接入便携 V5 播放签名组件；该组件包含按 GPL-3.0-only 处理的 THL portable 参考实现衍生代码，来源、对应源码与完整许可文本见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 和 [LICENSES/GPL-3.0-only.txt](LICENSES/GPL-3.0-only.txt)。
+
+兼容性验证参考了第三方客户端 `yangbin1322/hongguo-player` 的公开行为；该仓库未声明 LICENSE，且只发布安装包、不含源代码。本项目未复制、修改或随包分发其代码、二进制、图标或其它资源。行为对照文件：`hongguo-v1.2.37-windows-amd64.exe`（Windows x64，33,005,056 字节，SHA-256 `1b139ffd28b34c71574721db0539a71e956bc9867f71faa00ac8b323fecc0297`），仅用于公开行为与协议兼容性验证，不随本项目分发。
 
 ## 发布
 

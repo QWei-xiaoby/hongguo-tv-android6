@@ -23,7 +23,8 @@ import org.json.JSONObject;
  */
 public final class DeviceIdentityMigration {
     public static final int SCHEMA = 1;
-    public static final int REGISTRY_REVISION = 1;
+    public static final int REGISTRY_REVISION = 2;
+    private static final int[] MIGRATABLE_REVISIONS = {1};
     private static final int MAX_REGISTRATION_ATTEMPTS = 3;
 
     public enum Phase { PENDING, REGISTERED, COMMITTED }
@@ -120,9 +121,9 @@ public final class DeviceIdentityMigration {
         private final long generation;
         private final String installationId;
 
-        private Receipt(long generation, Seed seed) {
+        private Receipt(long generation, Seed seed, int registryRevision) {
             this.schema = SCHEMA;
-            this.registryRevision = REGISTRY_REVISION;
+            this.registryRevision = registryRevision;
             this.generation = generation;
             this.installationId = seed.installationId();
         }
@@ -135,6 +136,8 @@ public final class DeviceIdentityMigration {
 
     /** Immutable snapshot: the receipt and active tuple are one storage write. */
     public static final class Snapshot {
+        private final int registryRevision;
+        private final int migratedFromRevision;
         private final long generation;
         private final int registrationAttempts;
         private final Phase phase;
@@ -143,9 +146,15 @@ public final class DeviceIdentityMigration {
         private final Seed seed;
         private final Identity candidate;
         private final Receipt receipt;
+        private final String normalSessionId;
+        private final String coldSessionId;
 
-        private Snapshot(long generation, int registrationAttempts, Phase phase, Origin origin, Identity active,
-                         Seed seed, Identity candidate, Receipt receipt) {
+        private Snapshot(int registryRevision, int migratedFromRevision, long generation,
+                         int registrationAttempts, Phase phase, Origin origin, Identity active,
+                         Seed seed, Identity candidate, Receipt receipt,
+                         String normalSessionId, String coldSessionId) {
+            this.registryRevision = registryRevision;
+            this.migratedFromRevision = migratedFromRevision;
             this.generation = generation;
             this.registrationAttempts = registrationAttempts;
             this.phase = phase;
@@ -154,46 +163,82 @@ public final class DeviceIdentityMigration {
             this.seed = seed;
             this.candidate = candidate;
             this.receipt = receipt;
-            if (generation <= 0 || phase == null || origin == null || seed == null
+            this.normalSessionId = normalSessionId;
+            this.coldSessionId = coldSessionId;
+            boolean revisionValid = registryRevision == REGISTRY_REVISION
+                    || isMigratableRevision(registryRevision);
+            boolean migrationValid = migratedFromRevision == 0
+                    || (registryRevision == REGISTRY_REVISION && isMigratableRevision(migratedFromRevision));
+            if (!revisionValid || !migrationValid
+                    || generation <= 0 || phase == null || origin == null || seed == null
                     || registrationAttempts < 0 || registrationAttempts > MAX_REGISTRATION_ATTEMPTS
-                    || (phase != Phase.PENDING && registrationAttempts == 0))
+                    || (phase != Phase.PENDING && registrationAttempts == 0)
+                    || !session(normalSessionId) || !session(coldSessionId))
                 throw new IllegalArgumentException("Invalid migration state");
             if (phase == Phase.COMMITTED) {
                 if (active == null || candidate != null || receipt == null
                         || !active.cdid().equals(seed.cdid())
-                        || receipt.schema() != SCHEMA || receipt.registryRevision() != REGISTRY_REVISION
+                        || receipt.schema() != SCHEMA || receipt.registryRevision() != registryRevision
                         || receipt.generation() != generation
                         || !receipt.installationId().equals(seed.installationId()))
                     throw new IllegalArgumentException("Invalid migration receipt");
             } else {
-                if (receipt != null || ((origin == Origin.LEGACY) != (active != null))
+                if (receipt != null
                         || ((phase == Phase.REGISTERED) != (candidate != null))
                         || (candidate != null && !candidate.cdid().equals(seed.cdid())))
                     throw new IllegalArgumentException("Invalid pending migration");
+                if (migratedFromRevision == 0) {
+                    if ((origin == Origin.LEGACY) != (active != null))
+                        throw new IllegalArgumentException("Invalid pending migration");
+                } else {
+                    if (origin == Origin.LEGACY && active == null)
+                        throw new IllegalArgumentException("Invalid pending migration");
+                    if (active != null && active.cdid().equals(seed.cdid()))
+                        throw new IllegalArgumentException("Invalid pending migration");
+                }
             }
         }
 
-        private static Snapshot pending(Identity legacyActive, Seed seed, int registrationAttempts) {
-            return new Snapshot(1L, registrationAttempts, Phase.PENDING,
-                    legacyActive == null ? Origin.FRESH : Origin.LEGACY, legacyActive, seed, null, null);
+        private static Snapshot pending(Identity legacyActive, Seed seed, int registrationAttempts,
+                                        String normalSessionId, String coldSessionId) {
+            return new Snapshot(REGISTRY_REVISION, 0, 1L, registrationAttempts,
+                    Phase.PENDING, legacyActive == null ? Origin.FRESH : Origin.LEGACY,
+                    legacyActive, seed, null, null,
+                    session(normalSessionId) ? normalSessionId : seed.installationId() + "#1",
+                    session(coldSessionId) ? coldSessionId : seed.requestId());
         }
         private Snapshot registrationAttempt() {
-            return new Snapshot(nextGeneration(), registrationAttempts + 1, Phase.PENDING,
-                    origin, active, seed, null, null);
+            return new Snapshot(registryRevision, migratedFromRevision, nextGeneration(), registrationAttempts + 1,
+                    Phase.PENDING, origin, active, seed, null, null, normalSessionId, coldSessionId);
         }
         private Snapshot registered(Identity value) {
-            return new Snapshot(nextGeneration(), registrationAttempts, Phase.REGISTERED, origin, active, seed, value, null);
+            return new Snapshot(registryRevision, migratedFromRevision, nextGeneration(), registrationAttempts,
+                    Phase.REGISTERED, origin, active, seed, value, null, normalSessionId, coldSessionId);
         }
         private Snapshot committed() {
             long next = nextGeneration();
-            return new Snapshot(next, registrationAttempts, Phase.COMMITTED, origin, candidate, seed, null, new Receipt(next, seed));
+            return new Snapshot(registryRevision, migratedFromRevision, next, registrationAttempts,
+                    Phase.COMMITTED, origin, candidate, seed, null, new Receipt(next, seed, registryRevision),
+                    normalSessionId, coldSessionId);
+        }
+        private Snapshot rotateForRevision(Seed nextSeed, int reservedAttempts,
+                                           String overrideNormal, String overrideCold) {
+            if (!needsRevisionMigration()) throw new IllegalStateException("Revision rotation not required");
+            String normal = session(overrideNormal) ? overrideNormal : normalSessionId;
+            String cold = session(overrideCold) ? overrideCold : coldSessionId;
+            Identity previous = active;
+            return new Snapshot(REGISTRY_REVISION, registryRevision, nextGeneration(), reservedAttempts,
+                    Phase.PENDING, origin, previous, nextSeed, null, null,
+                    session(normal) ? normal : nextSeed.installationId() + "#1",
+                    session(cold) ? cold : nextSeed.requestId());
         }
         private long nextGeneration() {
             if (generation == Long.MAX_VALUE) throw new IllegalStateException("Invalid migration generation");
             return generation + 1L;
         }
         public int schema() { return SCHEMA; }
-        public int registryRevision() { return REGISTRY_REVISION; }
+        public int registryRevision() { return registryRevision; }
+        public int migratedFromRevision() { return migratedFromRevision; }
         public long generation() { return generation; }
         public int registrationAttempts() { return registrationAttempts; }
         public Phase phase() { return phase; }
@@ -202,6 +247,9 @@ public final class DeviceIdentityMigration {
         public Seed seed() { return seed; }
         public Identity candidate() { return candidate; }
         public Receipt receipt() { return receipt; }
+        public String normalSessionId() { return normalSessionId; }
+        public String coldSessionId() { return coldSessionId; }
+        private boolean needsRevisionMigration() { return registryRevision != REGISTRY_REVISION; }
         @Override public String toString() { return "MigrationSnapshot[private]"; }
     }
 
@@ -329,7 +377,16 @@ public final class DeviceIdentityMigration {
                 if (integer(envelope, "format") != 1L) throw failure("UNSUPPORTED_SCHEMA");
                 JSONObject value = new JSONObject(payload);
                 if (integer(value, "schema") != SCHEMA) throw failure("UNSUPPORTED_SCHEMA");
-                if (integer(value, "registryRevision") != REGISTRY_REVISION) throw failure("UNSUPPORTED_REGISTRY_REVISION");
+                int registryRevision = (int) integer(value, "registryRevision");
+                if (!supportsRevision(registryRevision)) throw failure("UNSUPPORTED_REGISTRY_REVISION");
+                int migratedFromRevision = 0;
+                if (value.has("migratedFromRevision")) {
+                    Object rawMigration = value.get("migratedFromRevision");
+                    if (!(rawMigration instanceof Number)
+                            || !rawMigration.toString().matches("[0-9]{1,2}"))
+                        return null;
+                    migratedFromRevision = Integer.parseInt(rawMigration.toString());
+                }
                 long generation = integer(value, "generation");
                 Phase phase = Phase.valueOf(value.getString("phase"));
                 Origin origin = Origin.valueOf(value.getString("origin"));
@@ -344,18 +401,32 @@ public final class DeviceIdentityMigration {
                 JSONObject seedObject = value.getJSONObject("seed");
                 Seed seed = new Seed(seedObject.getString("installationId"),
                         seedObject.getString("cdid"), seedObject.getString("requestId"));
+                String normalSessionId = seed.installationId() + "#1";
+                String coldSessionId = seed.requestId();
+                if (value.has("normalSessionId")) {
+                    Object raw = value.get("normalSessionId");
+                    if (!(raw instanceof String) || !session((String) raw)) return null;
+                    normalSessionId = (String) raw;
+                }
+                if (value.has("coldSessionId")) {
+                    Object raw = value.get("coldSessionId");
+                    if (!(raw instanceof String) || !session((String) raw)) return null;
+                    coldSessionId = (String) raw;
+                }
                 Identity active = identity(value, "active");
                 Identity candidate = identity(value, "candidate");
                 Receipt receipt = null;
                 if (!value.isNull("receipt")) {
                     JSONObject stored = value.getJSONObject("receipt");
                     if (integer(stored, "schema") != SCHEMA
-                            || integer(stored, "registryRevision") != REGISTRY_REVISION
+                            || integer(stored, "registryRevision") != registryRevision
                             || integer(stored, "generation") != generation
                             || !seed.installationId().equals(stored.getString("installationId"))) return null;
-                    receipt = new Receipt(generation, seed);
+                    receipt = new Receipt(generation, seed, registryRevision);
                 }
-                return new Copy(file, bytes, new Snapshot(generation, registrationAttempts, phase, origin, active, seed, candidate, receipt));
+                return new Copy(file, bytes, new Snapshot(registryRevision, migratedFromRevision,
+                        generation, registrationAttempts, phase, origin, active, seed, candidate, receipt,
+                        normalSessionId, coldSessionId));
             } catch (MigrationException failure) {
                 throw failure;
             } catch (JSONException | IllegalArgumentException failure) {
@@ -384,11 +455,18 @@ public final class DeviceIdentityMigration {
             try {
                 JSONObject seed = new JSONObject().put("installationId", state.seed().installationId())
                         .put("cdid", state.seed().cdid()).put("requestId", state.seed().requestId());
-                JSONObject value = new JSONObject().put("schema", SCHEMA).put("registryRevision", REGISTRY_REVISION)
+                JSONObject value = new JSONObject().put("schema", SCHEMA)
+                        .put("registryRevision", state.registryRevision())
                         .put("generation", state.generation()).put("registrationAttempts", state.registrationAttempts())
                         .put("phase", state.phase().name()).put("origin", state.origin().name())
                         .put("seed", seed).put("active", state.active() == null ? JSONObject.NULL : identity(state.active()))
                         .put("candidate", state.candidate() == null ? JSONObject.NULL : identity(state.candidate()));
+                if (state.migratedFromRevision() != 0)
+                    value.put("migratedFromRevision", state.migratedFromRevision());
+                if (state.registryRevision() == REGISTRY_REVISION) {
+                    value.put("normalSessionId", state.normalSessionId())
+                            .put("coldSessionId", state.coldSessionId());
+                }
                 Receipt receipt = state.receipt();
                 value.put("receipt", receipt == null ? JSONObject.NULL : new JSONObject().put("schema", receipt.schema())
                         .put("registryRevision", receipt.registryRevision()).put("generation", receipt.generation())
@@ -499,18 +577,36 @@ public final class DeviceIdentityMigration {
      * committed receipt returns immediately, independently of application version.
      */
     public Identity ensureIdentity(Identity legacyActive) throws MigrationException {
+        return ensureIdentity(legacyActive, null, null);
+    }
+
+    /**
+     * Revision-one installations rotate once to the verified playback profile.
+     * The previous identity stays active until the new candidate validates, and
+     * its session identifiers are carried into the committed record.
+     */
+    public Identity ensureIdentity(Identity legacyActive, String normalSessionId, String coldSessionId)
+            throws MigrationException {
         try (Lease ignored = storage.lock()) {
             Snapshot state = storage.load();
             boolean registrationReserved = false;
             if (state == null) {
-                Seed seed;
-                try { seed = seeds.create(); }
-                catch (Exception failure) { throw failure("SEED"); }
-                if (seed == null) throw failure("SEED");
+                Seed seed = createSeed();
                 // Reserve the first callback in the seed's initial durable write.
                 // Missing adapters consume no attempt; retries reserve separately.
                 registrationReserved = registrar != null;
-                state = Snapshot.pending(legacyActive, seed, registrationReserved ? 1 : 0);
+                state = Snapshot.pending(legacyActive, seed, registrationReserved ? 1 : 0,
+                        normalSessionId, coldSessionId);
+                storage.save(state);
+            } else if (state.needsRevisionMigration()) {
+                int requiredAfterRotation = registrar != null ? 2 : 3;
+                if (state.generation() > Long.MAX_VALUE - (1L + requiredAfterRotation))
+                    throw failure("STATE");
+                Seed next = createSeed();
+                if (sameSeed(state.seed(), next)) throw failure("SEED");
+                registrationReserved = registrar != null;
+                state = state.rotateForRevision(next, registrationReserved ? 1 : 0,
+                        normalSessionId, coldSessionId);
                 storage.save(state);
             }
             if (state.phase() == Phase.COMMITTED) return state.active();
@@ -557,7 +653,35 @@ public final class DeviceIdentityMigration {
         }
     }
 
+    private Seed createSeed() throws MigrationException {
+        Seed seed;
+        try { seed = seeds.create(); }
+        catch (Exception failure) { throw failure("SEED"); }
+        if (seed == null) throw failure("SEED");
+        return seed;
+    }
+
     private static MigrationException failure(String code) { return new MigrationException(code); }
+
+    private static boolean isMigratableRevision(int revision) {
+        for (int value : MIGRATABLE_REVISIONS) if (value == revision) return true;
+        return false;
+    }
+
+    private static boolean supportsRevision(int revision) {
+        return revision == REGISTRY_REVISION || isMigratableRevision(revision);
+    }
+
+    private static boolean session(String value) {
+        return value != null && !value.isEmpty() && value.length() <= 256
+                && value.indexOf('\r') < 0 && value.indexOf('\n') < 0;
+    }
+
+    private static boolean sameSeed(Seed first, Seed second) {
+        return first.installationId().equals(second.installationId())
+                || first.cdid().equals(second.cdid())
+                || first.requestId().equals(second.requestId());
+    }
 
     private static boolean registeredId(String value) {
         return value != null && value.matches("[1-9][0-9]{0,19}");

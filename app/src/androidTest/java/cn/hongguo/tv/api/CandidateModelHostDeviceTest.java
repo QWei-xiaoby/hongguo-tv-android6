@@ -3,12 +3,12 @@ package cn.hongguo.tv.api;
 import android.content.Context;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Build;
 import android.test.InstrumentationTestCase;
 import cn.hongguo.tv.account.Account;
 import cn.hongguo.tv.account.ContentBody;
 import cn.hongguo.tv.account.DeviceIdentity;
 import cn.hongguo.tv.account.DeviceIdentityMigration;
+import cn.hongguo.tv.account.DeviceRegistration;
 import cn.hongguo.tv.net.Http;
 import cn.hongguo.tv.sign.RequestSigner;
 import java.io.File;
@@ -70,8 +70,7 @@ public final class CandidateModelHostDeviceTest extends InstrumentationTestCase 
             boolean postAccepted = observe(label + "-model-post", item, Http.post(currentPost, postHeaders, body.bytes, adapter));
             if (proven) provenAccepted = getAccepted || postAccepted;
         }
-        String completeUa = "com.phoenix.read/74732 (Linux; U; Android " + Build.VERSION.RELEASE
-                + "; zh_CN; " + Build.MODEL + "; Build/" + Build.ID + ";tt-ok/3.12.13.20)";
+        String completeUa = DeviceRegistration.userAgent(context);
         for (boolean manifest : new boolean[]{false, true}) {
             for (boolean completeAgent : new boolean[]{false, true}) {
                 for (boolean proven : new boolean[]{false, true}) {
@@ -79,9 +78,9 @@ public final class CandidateModelHostDeviceTest extends InstrumentationTestCase 
                             + (completeAgent ? "-complete-agent" : "-compact-agent");
                     Uri.Builder builder = Uri.parse(getUrl).buildUpon();
                     if (proven) builder.authority(PROVEN_HOST);
-                    if (manifest) builder.appendQueryParameter("manifest_version_code", "74732");
+                    if (manifest) builder.appendQueryParameter("manifest_version_code", "73932");
                     Map<String, String> variantHeaders = new LinkedHashMap<>(getHeaders);
-                    variantHeaders.put("user-agent", completeAgent ? completeUa : "com.phoenix.read/74732");
+                    variantHeaders.put("user-agent", completeAgent ? completeUa : "com.phoenix.read/73932");
                     boolean accepted = observe(label, item, Http.get(builder.build().toString(), variantHeaders, adapter));
                     provenAccepted |= accepted;
                 }

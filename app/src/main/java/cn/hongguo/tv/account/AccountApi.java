@@ -1,13 +1,11 @@
 package cn.hongguo.tv.account;
 
 import android.content.Context;
-import android.os.Process;
 import android.util.Log;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URLEncoder;
 import java.util.ArrayList;
@@ -28,8 +26,7 @@ import cn.hongguo.tv.sign.RequestSigner;
  *     判非法号码，服务端只回一个含糊的 error_code=7「系统繁忙」。
  *  2. 登录走 **security.snssdk.com**（护照域名，不是内容接口那台），
  *     并且请求体是 x-www-form-urlencoded，不是 JSON。
- *  3. 护照请求的 **x-ss-stub 必须是随机 32 位 hex**。上游文档说它是
- *     请求体的 MD5，实测那样反而被拦（error_code=7），随机值才放行。
+ *  3. 护照请求的 **x-ss-stub 为实际表单体的 MD5（大写）**，且必须在签名前固定。
  *  4. 护照请求**不能带** X-Neptune / X-Soter / x-tt-store-region*，
  *     签名器补上的这些头要在签名后删掉。
  *  5. 登录成功从 Set-Cookie 取 cookie；这是之后所有账号请求的身份。
@@ -40,11 +37,6 @@ public final class AccountApi {
 
     /** 护照域名（登录/发码）。与内容接口不同，不能混用。 */
     private static final String PASSPORT_HOST = "https://security.snssdk.com";
-
-    /** 护照接口的 UA 必须与真机一致，用内容接口那套会被判异常客户端。 */
-    private static final String PASSPORT_UA =
-            "com.phoenix.read/73932 (Linux; U; Android 12; zh_CN_#Hans; PGT-AN10; "
-                    + "Build/V417IR;tt-ok/3.12.13.20)";
 
     /** 发码场景类型（抓包值）。 */
     private static final String SMS_TYPE = "24";
@@ -361,68 +353,63 @@ public final class AccountApi {
     }
 
     private Map<String, String> passportForm() throws IOException {
-        String[] device = requestIdentity();
-        Map<String, String> f = new LinkedHashMap<>();
-        // 这些是与真机逐项对齐后确认「必须带」的字段。
-        // 护照侧对参数完整性敏感，缺字段的请求会被判为异常客户端。
-        f.put("account_sdk_source", "app");
-        f.put("passport_support_flow", "captcha,verify");
-        f.put("mix_mode", "1");
-        f.put("aid", "8662");
-        f.put("app_name", "novelread");
-        f.put("device_platform", "android");
-        f.put("version_code", "73932");
-        f.put("version_name", "7.3.9.32");
-        f.put("update_version_code", "73932");
-        f.put("manifest_version_code", "73932");
-        f.put("device_id", device[0]);
-        f.put("iid", device[1]);
-        f.put("cdid", device[2]);
-        f.put("normal_session_id", device[3]);
-        f.put("cold_start_session_id", device[4]);
-        f.put("device_brand", "HONOR");
-        f.put("device_type", "PGT-AN10");
-        f.put("resolution", "1080*1920");
-        f.put("dpi", "480");
-        f.put("os", "android");
-        f.put("os_version", "12");
-        f.put("os_api", "32");
-        f.put("rom_version", "V417IR release-keys");
-        f.put("host_abi", hostAbi());
-        f.put("channel", "vivo_8662_64");
-        f.put("ac", "wifi");
-        f.put("ssmix", "a");
-        f.put("language", "zh");
-        f.put("dragon_device_type", "phone");
-        f.put("pv_player", "73932");
-        f.put("compliance_status", "0");
-        f.put("need_personal_recommend", "1");
-        f.put("player_so_load", "1");
-        f.put("is_android_pad_screen", "0");
-        f.put("okhttp_version", "4.2.243.31-douyin");
-        f.put("use_store_region_cookie", "1");
-        f.put("use_new_token_expire_rule", "true");
-        f.put("passport-sdk-version", "5051452");
-        f.put("gender", "2");
-        f.put("har_status", "0");
-        f.put("charging", "0");
-        f.put("network_type", "4");
-        f.put("down_speed", "60000");
-        f.put("font_scale", "100");
-        f.put("battery_pct", "93");
-        f.put("screen_brightness", "102");
-        f.put("current_volume", "0");
-        f.put("app_dark_mode", "0");
-        f.put("sys_dark_mode", "0");
-        f.put("sys_mini_window", "0");
-        f.put("app_mini_window", "0");
-        f.put("is_power_save_mode", "0");
-        f.put("normal_session_cnt_in_day", "1");
-        f.put("normal_session_cnt_in_life", "1");
-        f.put("cold_start_session_cnt_in_day", "1");
-        f.put("cold_start_session_cnt_in_life", "1");
-        f.putAll(DeviceRegistration.profile(context));
-        return f;
+        return passportFormParams(requestIdentity());
+    }
+
+    /** Pure passport form builder aligned with the verified 73932 profile/snapshot. */
+    static Map<String, String> passportFormParams(String[] device) throws IOException {
+        if (device == null || device.length < 5
+                || device[0] == null || device[0].isEmpty()
+                || device[1] == null || device[1].isEmpty()
+                || device[2] == null || device[2].isEmpty())
+            throw new IOException("设备身份暂不可用");
+        Map<String, String> form = new LinkedHashMap<>();
+        form.put("account_sdk_source", "app");
+        form.put("passport_support_flow", "captcha,verify");
+        form.put("mix_mode", "1");
+        form.putAll(DeviceRegistration.passportProfile());
+        form.put("device_id", device[0]);
+        form.put("iid", device[1]);
+        form.put("cdid", device[2]);
+        if (device[3] != null && !device[3].isEmpty()) form.put("normal_session_id", device[3]);
+        if (device[4] != null && !device[4].isEmpty()) form.put("cold_start_session_id", device[4]);
+        return form;
+    }
+
+    /** Passport URL carries the same version context the native signer initializes. */
+    static String passportUrl(String path) {
+        Map<String, String> profile = DeviceRegistration.profile(null);
+        return PASSPORT_HOST + path + "?aid=" + enc(profile.get("aid"))
+                + "&device_platform=" + enc(profile.get("device_platform"))
+                + "&version_code=" + enc(profile.get("version_code"))
+                + "&version_name=" + enc(profile.get("version_name"))
+                + "&update_version_code=" + enc(profile.get("update_version_code"))
+                + "&manifest_version_code=" + enc(profile.get("manifest_version_code"));
+    }
+
+    /** Pure passport header builder; current account cookies never enter login. */
+    static Map<String, String> passportHeaders(String path, Account current, String cookieExtra,
+                                               byte[] body, long nowMillis) throws IOException {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("user-agent", DeviceRegistration.userAgent(null));
+        headers.put("content-type", "application/x-www-form-urlencoded");
+        headers.put("passport-sdk-version", DeviceRegistration.passportSdkVersion());
+        headers.put("lc", "101");
+        headers.put("x-vc-bdturing-sdk-version", "4.0.3.cn");
+        headers.put("x-ss-req-ticket", String.valueOf(nowMillis));
+        headers.put("x-ss-stub", ContentBody.digest(body));
+        headers.put("Accept-Encoding", "identity");
+        if (current != null && current.loggedIn() && !current.cookie.isEmpty()
+                && mayCarryAccountCookie(path)) {
+            headers.put("cookie", current.cookie);
+            String csrf = pickCookie(current.cookie, "passport_csrf_token");
+            if (!csrf.isEmpty()) headers.put("x-tt-passport-csrf-token", csrf);
+        }
+        if (cookieExtra != null && !cookieExtra.isEmpty()) {
+            String base = headers.containsKey("cookie") ? headers.get("cookie") : "";
+            headers.put("cookie", base.isEmpty() ? cookieExtra : base + "; " + cookieExtra);
+        }
+        return headers;
     }
 
     /**
@@ -452,15 +439,8 @@ public final class AccountApi {
             }
             sb.append(enc(e.getKey())).append('=').append(enc(e.getValue()));
         }
-        String url = PASSPORT_HOST + path + "?aid=8662&device_platform=android";
-        Map<String, String> h = new LinkedHashMap<>();
-        h.put("user-agent", DeviceRegistration.userAgent(context));
-        h.put("content-type", "application/x-www-form-urlencoded");
-        h.put("lc", "101");
-        h.put("x-vc-bdturing-sdk-version", "4.0.3.cn");
-        h.put("x-ss-req-ticket", String.valueOf(System.currentTimeMillis()));
-        // 必须是随机值。上游文档写「body 的 MD5」，实测那样会被拦。
-        h.put("x-ss-stub", ContentBody.digest(sb.toString().getBytes("UTF-8")));
+        byte[] body = sb.toString().getBytes("UTF-8");
+        String url = passportUrl(path);
         // Accept-Encoding 必须在**签名之前**定下来。
         //
         // Http.post 对每个请求都会强制写 `Accept-Encoding: identity`，
@@ -468,19 +448,8 @@ public final class AccountApi {
         // 签名输入与实发请求不一致，服务端按实发头校验签名就判定异常，
         // 于是护照接口恒返回 error_code=7（文案伪装成「访问太频繁」）。
         // 这是本次登录失败真正的根因，与签名算法无关。
-        h.put("Accept-Encoding", "identity");
-        Account cur = Account.load(context);
-        if (cur.loggedIn() && !cur.cookie.isEmpty() && mayCarryAccountCookie(path)) {
-            h.put("cookie", cur.cookie);
-            String csrf = pickCookie(cur.cookie, "passport_csrf_token");
-            if (!csrf.isEmpty()) {
-                h.put("x-tt-passport-csrf-token", csrf);
-            }
-        }
-        if (cookieExtra != null && !cookieExtra.isEmpty()) {
-            String base = h.containsKey("cookie") ? h.get("cookie") : "";
-            h.put("cookie", base.isEmpty() ? cookieExtra : base + "; " + cookieExtra);
-        }
+        Map<String, String> h = passportHeaders(path, Account.load(context),
+                cookieExtra, body, System.currentTimeMillis());
         // 签名要在所有头确定之后做（签名输入包含它们）。
         //
         // 签名只用本机 so：曾经误判「本机 so 签的头被护照服务端拒绝」，
@@ -488,7 +457,7 @@ public final class AccountApi {
         // 值互相错位（见构造函数注释）。修好后本机 so 完全能通过护照校验
         // （实测 2026-11-04 真机：send_code 返回 200 + mobile_ticket）。
         // 远程路径已移除 —— TV 端必须独立可用。
-        h.putAll(signer.sign(url, h, sb.toString().getBytes("UTF-8"),
+        h.putAll(signer.sign(url, h, body,
                 new String[]{form.get("device_id"), form.get("iid"), form.get("cdid")}));
         // 护照请求不带这几个（真机没有）。签名器会补上，必须在签名后删。
         //
@@ -511,7 +480,7 @@ public final class AccountApi {
                 + " mobile_enc_len=" + enc(form.get("mobile")).length()
                 + " keys=" + form.keySet());
 
-        Http.Response r = Http.post(url, h, sb.toString().getBytes("UTF-8"), null);
+        Http.Response r = Http.post(url, h, body, null);
         // 从**本次响应**合并进登录态。
         //
         // 这里不能再从 Account.load(context).cookie 起手：上面已经决定
@@ -575,8 +544,13 @@ public final class AccountApi {
     }
 
     private Map<String, String> contentHeaders(Account a) {
+        return contentHeadersFor(a);
+    }
+
+    /** Pure account/content headers; cookie and token bindings stay intact. */
+    static Map<String, String> contentHeadersFor(Account a) {
         Map<String, String> h = new LinkedHashMap<>();
-        h.put("user-agent", DeviceRegistration.userAgent(context));
+        h.put("user-agent", DeviceRegistration.userAgent(null));
         h.put("accept", "application/json");
         h.put("Accept-Encoding", "identity");
         if (a != null && a.loggedIn()) {
@@ -592,15 +566,7 @@ public final class AccountApi {
 
     private String contentUrl(String path, Map<String, String> extra) throws IOException {
         String[] device = requestIdentity();
-        Map<String, String> q = new LinkedHashMap<>(DeviceRegistration.profile(context));
-        q.remove("manifest_version_code");
-        q.put("device_id", device[0]);
-        q.put("iid", device[1]);
-        q.put("cdid", device[2]);
-        if (extra != null) {
-            q.putAll(extra);
-        }
-        q.put("_rticket", String.valueOf(System.currentTimeMillis()));
+        Map<String, String> q = contentQuery(device, extra, System.currentTimeMillis());
         StringBuilder sb = new StringBuilder("https://api5-normal-sinfonlinea.fqnovel.com")
                 .append(path).append('?');
         boolean first = true;
@@ -612,6 +578,23 @@ public final class AccountApi {
             first = false;
         }
         return sb.toString();
+    }
+
+    /** One shared query builder for account/history/bookshelf/QR-mobile reads. */
+    static Map<String, String> contentQuery(String[] device, Map<String, String> extra,
+                                             long nowMillis) throws IOException {
+        if (device == null || device.length < 3
+                || device[0] == null || device[0].isEmpty()
+                || device[1] == null || device[1].isEmpty())
+            throw new IOException("设备身份暂不可用");
+        Map<String, String> q = new LinkedHashMap<>(DeviceRegistration.profile(null));
+        q.remove("manifest_version_code");
+        q.put("device_id", device[0]);
+        q.put("iid", device[1]);
+        q.put("cdid", device[2]);
+        if (extra != null) q.putAll(extra);
+        q.put("_rticket", String.valueOf(nowMillis));
+        return q;
     }
 
     // ------------------------------------------------------------- 工具
@@ -805,8 +788,4 @@ public final class AccountApi {
         public long updatedAt = 0;
     }
 
-    /** Report the real install ABI; a 32-bit app must not claim arm64 to upstream. */
-    static String hostAbi(){
-        return Process.is64Bit() ? "arm64-v8a" : "armeabi-v7a";
-    }
 }

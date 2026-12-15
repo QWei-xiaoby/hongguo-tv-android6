@@ -6,6 +6,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import cn.hongguo.tv.account.DeviceIdentity;
 
 /** Bounded discovery only. Every candidate still needs independent official detail verification. */
 public final class SeasonDiscovery {
@@ -57,6 +58,9 @@ public final class SeasonDiscovery {
                 result = SearchProtocol.page(mobile.load(SearchProtocol.query(text, offset, passback, searchId)));
                 checkCanceled(null);
             }
+            catch (DeviceIdentity.IdentityNotReadyException error) {
+                throw error;
+            }
             catch (IOException failure) {
                 checkCanceled(failure);
                 if (rows.isEmpty()) {
@@ -93,6 +97,8 @@ public final class SeasonDiscovery {
                 full = new Result(rows, false, "official-web");
                 if (!full.candidates.isEmpty()) return full;
             }
+        } catch (DeviceIdentity.IdentityNotReadyException error) {
+            throw error;
         } catch (IOException unavailable) { checkCanceled(unavailable); }
         try {
             List<Api.Series> rows = website.loadSuggestions(text);
@@ -100,6 +106,8 @@ public final class SeasonDiscovery {
             if (rows != null) return new Result(rows, false, "official-web-suggestion");
             if (full != null) return full;
             throw SeasonMatcher.unavailable();
+        } catch (DeviceIdentity.IdentityNotReadyException error) {
+            throw error;
         } catch (IOException unavailable) { checkCanceled(unavailable); throw SeasonMatcher.unavailable(); }
     }
 

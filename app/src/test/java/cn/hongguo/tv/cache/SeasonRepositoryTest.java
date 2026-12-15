@@ -4,6 +4,7 @@ import cn.hongguo.tv.api.Api;
 import cn.hongguo.tv.api.SeasonDiscovery;
 import cn.hongguo.tv.api.SeasonMatcher;
 import cn.hongguo.tv.api.SeasonMatcher.Metadata;
+import cn.hongguo.tv.account.DeviceIdentity;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -32,7 +33,7 @@ public class SeasonRepositoryTest {
                         .put(new JSONObject().put("vid_index", 1).put("vid", "video-1")));
         return Metadata.from(id, raw);
     }
-    private static final class Fixture implements SeasonRepository.Source {
+    private static class Fixture implements SeasonRepository.Source {
         final Map<String, Metadata> values = new LinkedHashMap<>();
         final AtomicInteger detailCalls = new AtomicInteger(), searchCalls = new AtomicInteger();
         final Map<String, Metadata> partialValues = new LinkedHashMap<>();
@@ -280,5 +281,29 @@ public class SeasonRepositoryTest {
         source.missingId = NEXT;
         for (long now : new long[]{50, 75, 95}) { clock[0] = now; assertEquals(2, repo.overview(CURRENT, true).items.size()); }
         clock[0] = 102; assertEquals(1, repo.overview(CURRENT, true).items.size());
+    }
+
+    @Test public void identityReadinessIsPropagatedAndNotCachedAsAnEmptyOverview() throws Exception {
+        DeviceIdentity.IdentityNotReadyException pending =
+                new DeviceIdentity.IdentityNotReadyException("PENDING_REGISTER");
+        AtomicInteger discoveries = new AtomicInteger();
+        Fixture source = new Fixture(metadata(CURRENT, "春风", 1, ALBUM, 12), metadata(NEXT, "夏雨", 2, ALBUM, 22)) {
+            @Override public SeasonDiscovery.Result discover(String query) throws IOException {
+                if (discoveries.getAndIncrement() == 0) throw pending;
+                return super.discover(query);
+            }
+        };
+        SeasonRepository repo = repository(source, new long[]{1}, 128);
+        try {
+            repo.overview(CURRENT);
+            fail("Season discovery must expose identity readiness for retry");
+        } catch (DeviceIdentity.IdentityNotReadyException actual) {
+            assertSame(pending, actual);
+            assertEquals("设备身份初始化中，请重试", actual.getMessage());
+            assertEquals("PENDING_REGISTER", actual.reason());
+        }
+        SeasonRepository.Overview recovered = repo.overview(CURRENT);
+        assertEquals(Arrays.asList(1, 2), numbers(recovered));
+        assertEquals(2, discoveries.get());
     }
 }

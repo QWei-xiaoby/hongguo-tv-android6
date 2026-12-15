@@ -178,6 +178,9 @@ public class SearchActivity extends TvActivity {
                 JSONObject response = requestSearch(q);
                 matches = parseSearch(response);
                 source = response.optString("_tv_search_source", "");
+            } catch (DeviceIdentity.IdentityNotReadyException notReady) {
+                failure = notReady.getMessage();
+                Log.w(TAG, "设备身份尚未就绪");
             } catch (SearchProtocol.SearchException restricted) {
                 failure = restricted.getMessage();
                 Log.w(TAG, "搜索请求受限");

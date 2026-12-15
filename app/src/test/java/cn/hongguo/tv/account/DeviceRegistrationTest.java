@@ -3,9 +3,13 @@ package cn.hongguo.tv.account;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.GZIPInputStream;
 import org.json.JSONObject;
 import org.junit.Rule;
@@ -122,7 +126,7 @@ public class DeviceRegistrationTest {
         assertArrayEquals(new byte[]{1, 2, 3}, encoded);
     }
 
-    @Test public void registrationRequiresASuccessfulHttpResponseAndTwoActualStringIds() throws Exception {
+    @Test public void registrationRequiresAStrictlySuccessfulHttpResponseAndValidIds() throws Exception {
         DeviceIdentityMigration.RegistrationResult result = DeviceRegistration.parseResponse(200,
                 new JSONObject().put("device_id_str", "33333333").put("install_id_str", "44444444")
                         .toString().getBytes("UTF-8"));
@@ -132,12 +136,69 @@ public class DeviceRegistrationTest {
             assertParseFailure("HTTP", status, new JSONObject().put("device_id_str", "33333333")
                     .put("install_id_str", "44444444").toString());
         }
-        for (Object invalid : new Object[]{"", "0", "000", "unknown", "null", "-1", 33333333L, JSONObject.NULL}) {
-            assertParseFailure("IDS", 200, new JSONObject().put("device_id_str", invalid)
+        Object[] invalid = {
+                "", "0", "000", "unknown", "null", "-1", "123456789012345678901",
+                0, 0L, -1, -1L, Long.MIN_VALUE, 33333333.0, 33333333.5,
+                true, JSONObject.NULL, new JSONObject()
+        };
+        for (Object bad : invalid) {
+            assertParseFailure("IDS", 200, new JSONObject().put("device_id_str", bad)
+                    .put("install_id_str", "44444444").toString());
+            assertParseFailure("IDS", 200, new JSONObject().put("device_id", bad)
                     .put("install_id_str", "44444444").toString());
             assertParseFailure("IDS", 200, new JSONObject().put("device_id_str", "33333333")
-                    .put("install_id_str", invalid).toString());
+                    .put("install_id_str", bad).toString());
+            assertParseFailure("IDS", 200, new JSONObject().put("device_id_str", "33333333")
+                    .put("install_id", bad).toString());
+            assertParseFailure("IDS", 200, new JSONObject().put("device_id_str", "33333333")
+                    .put("iid", bad).toString());
         }
+        assertParseFailure("IDS", 200, new JSONObject().put("device_id_str", "33333333")
+                .put("device_id", -1L).put("install_id_str", "44444444").toString());
+        assertParseFailure("IDS", 200, "{\"code\":0,\"device_id\":123456789012345678901,"
+                + "\"install_id\":44444444}");
+        assertParseFailure("IDS", 200, "{\"code\":0,\"device_id\":1e3,"
+                + "\"install_id\":44444444}");
+    }
+
+    @Test public void registrationAcceptsStringAndLongAliasesWhenNormalizedValuesMatch() throws Exception {
+        String body = "{\"code\":0,"
+                + "\"device_id_str\":\"3333333333333333333\","
+                + "\"device_id\":3333333333333333333,"
+                + "\"install_id_str\":\"4444444444444444444\","
+                + "\"install_id\":4444444444444444444,"
+                + "\"iid\":4444444444444444444}";
+        DeviceIdentityMigration.RegistrationResult result = DeviceRegistration.parseResponse(
+                200, body.getBytes(StandardCharsets.UTF_8));
+        assertEquals("3333333333333333333", result.deviceId());
+        assertEquals("4444444444444444444", result.installId());
+
+        DeviceIdentityMigration.RegistrationResult reversed = DeviceRegistration.parseResponse(200,
+                new JSONObject().put("code", 0)
+                        .put("device_id_str", 3333333333333333333L)
+                        .put("device_id", "3333333333333333333")
+                        .put("install_id_str", 4444444444444444444L)
+                        .put("install_id", "4444444444444444444")
+                        .toString().getBytes(StandardCharsets.UTF_8));
+        assertEquals("3333333333333333333", reversed.deviceId());
+        assertEquals("4444444444444444444", reversed.installId());
+    }
+
+    @Test public void registrationAcceptsNumericOnlyIdsAndNormalizesToDecimalStrings() throws Exception {
+        DeviceIdentityMigration.RegistrationResult mixedNumbers = DeviceRegistration.parseResponse(200,
+                ("{\"code\":0,\"device_id\":33333333,"
+                        + "\"iid\":4444444444444444444}")
+                        .getBytes(StandardCharsets.UTF_8));
+        assertEquals("33333333", mixedNumbers.deviceId());
+        assertEquals("4444444444444444444", mixedNumbers.installId());
+
+        DeviceIdentityMigration.RegistrationResult longNumbers = DeviceRegistration.parseResponse(200,
+                new JSONObject().put("code", 0)
+                        .put("device_id", Long.MAX_VALUE)
+                        .put("install_id", 987654321012345678L)
+                        .toString().getBytes(StandardCharsets.UTF_8));
+        assertEquals(String.valueOf(Long.MAX_VALUE), longNumbers.deviceId());
+        assertEquals("987654321012345678", longNumbers.installId());
     }
 
     @Test public void failedOrMalformedRegistrationCannotBecomeASuccessfulCandidate() throws Exception {
@@ -163,6 +224,117 @@ public class DeviceRegistrationTest {
             assertEquals(0, failure.getSuppressed().length);
             assertFalse(failure.getMessage().contains("fixture-private"));
         }
+    }
+
+    @Test public void playbackProfileMatchesTheVerified73932ContractAndOrder() {
+        Map<String, String> profile = DeviceRegistration.profile(null);
+        assertEquals(Arrays.asList(
+                "ac", "channel", "aid", "app_name", "version_code", "version_name",
+                "device_platform", "os", "ssmix", "device_type", "device_brand", "language",
+                "os_api", "os_version", "manifest_version_code", "resolution", "dpi",
+                "update_version_code", "host_abi", "dragon_device_type", "pv_player",
+                "compliance_status", "need_personal_recommend", "player_so_load",
+                "is_android_pad_screen"), new ArrayList<>(profile.keySet()));
+        assertEquals("update_64", profile.get("channel"));
+        assertEquals("25053RT47C", profile.get("device_type"));
+        assertEquals("Redmi", profile.get("device_brand"));
+        assertEquals("16", profile.get("os_version"));
+        assertEquals("36", profile.get("os_api"));
+        assertEquals("1280*2772", profile.get("resolution"));
+        assertEquals("520", profile.get("dpi"));
+        assertEquals("73932", profile.get("version_code"));
+        assertEquals("7.3.9.32", profile.get("version_name"));
+        assertEquals("73932", profile.get("manifest_version_code"));
+        assertEquals("73932", profile.get("update_version_code"));
+        assertEquals("73932", profile.get("pv_player"));
+        assertEquals("arm64" + "-v8a", profile.get("host_abi"));
+        assertFalse(profile.containsKey("cpu_abi"));
+    }
+
+    @Test public void productionJsonRegistrationUsesTheVerifiedProfileWithoutSessionMaterial() throws Exception {
+        DeviceIdentityMigration.Seed seed = new DeviceIdentityMigration.Seed(
+                "installation-fixture", "cdid-fixture", "request-fixture");
+        AtomicReference<String> endpoint = new AtomicReference<>();
+        AtomicReference<Map<String, String>> sentHeaders = new AtomicReference<>();
+        AtomicReference<byte[]> sentBody = new AtomicReference<>();
+        String reply = new JSONObject().put("code", 0)
+                .put("device_id_str", "33333333").put("install_id_str", "44444444")
+                .put("device_token", "discarded-fixture").toString();
+        DeviceIdentityMigration.RegistrationResult result = DeviceRegistration.register(
+                seed, 1800000000000L, (url, headers, body) -> {
+                    endpoint.set(url);
+                    sentHeaders.set(new LinkedHashMap<>(headers));
+                    sentBody.set(body.clone());
+                    return new DeviceRegistration.RegistrationReply(200,
+                            reply.getBytes(StandardCharsets.UTF_8));
+                });
+        assertEquals("33333333", result.deviceId());
+        assertEquals("44444444", result.installId());
+        assertEquals("https://log.snssdk.com/service/2/device_register/?aid=8662&app_name=novelread",
+                endpoint.get());
+        assertEquals("application/json; charset=utf-8", sentHeaders.get().get("Content-Type"));
+        assertEquals(DeviceRegistration.userAgent(null), sentHeaders.get().get("User-Agent"));
+        assertNull("Registration must never forward an account cookie", sentHeaders.get().get("Cookie"));
+        assertFalse(sentHeaders.get().containsKey("authorization"));
+        JSONObject payload = new JSONObject(new String(sentBody.get(), StandardCharsets.UTF_8));
+        assertEquals("ss_app_log", payload.getString("magic_tag"));
+        assertEquals(1800000000000L, payload.getLong("_gen_time"));
+        JSONObject header = payload.getJSONObject("header");
+        assertEquals(8662, header.getInt("aid"));
+        assertEquals("novelread", header.getString("app_name"));
+        assertEquals("com.phoenix.read", header.getString("package"));
+        assertEquals("7.3.9.32", header.getString("app_version"));
+        assertEquals(73932, header.getInt("version_code"));
+        assertEquals(73932, header.getInt("update_version_code"));
+        assertEquals(73932, header.getInt("manifest_version_code"));
+        assertEquals("6.18.0", header.getString("sdk_version"));
+        assertEquals("android", header.getString("device_platform"));
+        assertEquals("Android", header.getString("os"));
+        assertEquals("16", header.getString("os_version"));
+        assertEquals(36, header.getInt("os_api"));
+        assertEquals("25053RT47C", header.getString("device_model"));
+        assertEquals("Redmi", header.getString("device_brand"));
+        assertEquals("Xiaomi", header.getString("device_manufacturer"));
+        assertEquals(520, header.getInt("density_dpi"));
+        assertEquals("mdpi", header.getString("display_density"));
+        assertEquals("1280x2772", header.getString("resolution"));
+        assertEquals("zh", header.getString("language"));
+        assertEquals(8, header.getInt("timezone"));
+        assertEquals("wifi", header.getString("access"));
+        assertEquals("update_64", header.getString("channel"));
+        assertEquals("cdid-fixture", header.getString("cdid"));
+        assertEquals(16, header.getString("openudid").length());
+        for (String forbidden : new String[]{"device_id", "iid", "install_id", "device_id_str",
+                "install_id_str", "cookie", "token"}) {
+            assertFalse("Anonymous registration cannot embed " + forbidden, header.has(forbidden));
+        }
+    }
+
+    @Test public void jsonRegistrationAcceptsConsistentAliasesAndRejectsConflicts() throws Exception {
+        DeviceIdentityMigration.RegistrationResult aliases = DeviceRegistration.parseResponse(200,
+                new JSONObject().put("code", 0)
+                        .put("device_id_str", "33333333").put("device_id", "33333333")
+                        .put("install_id_str", "44444444").put("iid", "44444444")
+                        .toString().getBytes(StandardCharsets.UTF_8));
+        assertEquals("33333333", aliases.deviceId());
+        assertEquals("44444444", aliases.installId());
+        assertParseFailure("IDS", 200, new JSONObject().put("device_id_str", "33333333")
+                .put("device_id", "55555555").put("install_id_str", "44444444").toString());
+        assertParseFailure("IDS", 200, new JSONObject()
+                .put("device_id_str", "3333333333333333333")
+                .put("device_id", 3333333333333333334L)
+                .put("install_id_str", "4444444444444444444")
+                .put("install_id", 4444444444444444444L).toString());
+        assertParseFailure("IDS", 200, new JSONObject()
+                .put("device_id_str", "33333333").put("device_id", 33333333L)
+                .put("install_id", 44444444L).put("iid", 55555555L).toString());
+        assertParseFailure("RESPONSE", 200, new JSONObject().put("error_code", 403)
+                .put("device_id_str", "33333333").put("install_id_str", "44444444").toString());
+    }
+
+    @Test public void jsonRegistrationDoesNotRequireTheLegacyNativeLibrary() {
+        assertFalse(DeviceRegistration.isRuntimeAvailable(null));
+        assertTrue(DeviceRegistration.runtimeAvailable(true, ARM64_SHA256));
     }
 
     private static void assertParseFailure(String code, int status, String body) throws Exception {

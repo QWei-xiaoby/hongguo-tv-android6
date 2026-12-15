@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.zip.InflaterInputStream;
 import com.bytedance.mobsec.metasec.ml.MS;
 import cn.hongguo.tv.account.DeviceIdentity;
+import cn.hongguo.tv.account.DeviceRegistration;
 
 /** Domestic SDK JNI adapter. Signs the actual request bytes; no native offsets or emulator. */
 public final class RequestSigner {
@@ -175,8 +176,8 @@ public final class RequestSigner {
         String[] device=pinnedIdentity;
         if(device==null)throw new SigningException("REQUEST");
         if(device.length<3 || device[0].isEmpty() || device[1].isEmpty())throw new SigningException("REQUEST");
-        MS.sVersion=version==null?"7.4.7.32":version;
-        try{MS.sVersionCode=code==null?74732:Integer.parseInt(code);}catch(NumberFormatException error){MS.sVersionCode=74732;}
+        MS.sVersion=versionOrDefault(version);
+        MS.sVersionCode=versionCodeOrDefault(code);
         String requestContext=contextKey(aid==null?"8662":aid,device,MS.sVersion,MS.sVersionCode);
         File privateContext=new File(new File(ctx.getFilesDir(),"signer-contexts"),requestContext);
         if(!privateContext.isDirectory()&&!privateContext.mkdirs())throw new SigningException("CONTEXT");
@@ -247,6 +248,19 @@ public final class RequestSigner {
         } catch (Throwable failure) {
             throw new SigningException("INITIALIZE");
         }
+    }
+
+    /** Align omitted URL version fields with the verified 73932 profile. */
+    static String versionOrDefault(String version) {
+        return version == null || version.isEmpty() ? DeviceRegistration.versionName() : version;
+    }
+
+    static int versionCodeOrDefault(String code) {
+        if (code != null && !code.isEmpty()) {
+            try { return Integer.parseInt(code); }
+            catch (NumberFormatException ignored) { }
+        }
+        return DeviceRegistration.versionCodeInt();
     }
 
     /** An opaque directory key, never a printable device identity. */

@@ -15,6 +15,7 @@ import cn.hongguo.tv.api.Api;
 import cn.hongguo.tv.api.SeasonDiscovery;
 import cn.hongguo.tv.api.SeasonMatcher;
 import cn.hongguo.tv.api.SeasonMatcher.Metadata;
+import cn.hongguo.tv.account.DeviceIdentity;
 
 /** 只读公共季概览；后台线程调用，成功缓存有界，同剧并发共享一次读取。 */
 public final class SeasonRepository {
@@ -111,6 +112,8 @@ public final class SeasonRepository {
                         Thread.currentThread().interrupt(); throw new IOException("季信息读取已取消");
                     }
                 }
+                if (flight.identityNotReady)
+                    throw new DeviceIdentity.IdentityNotReadyException(flight.failureReason);
                 if (flight.failed) throw SeasonMatcher.unavailable();
                 return flight.overview.copy();
             }
@@ -126,6 +129,14 @@ public final class SeasonRepository {
                 flight.overview = result.copy();
             }
             return result.copy();
+        } catch (DeviceIdentity.IdentityNotReadyException error) {
+            synchronized (state) {
+                flight.failed = true;
+                flight.identityNotReady = true;
+                flight.failureReason = error.reason();
+            }
+            checkCanceled(error);
+            throw error;
         } catch (Exception error) {
             synchronized (state) { flight.failed = true; }
             checkCanceled(error instanceof IOException ? (IOException)error : null);
@@ -179,6 +190,7 @@ public final class SeasonRepository {
             if (!ids.isEmpty()) {
                 Map<String, Metadata> details;
                 try { checkCanceled(null); details = source.details(ids); checkCanceled(null); }
+                catch (DeviceIdentity.IdentityNotReadyException unavailable) { throw unavailable; }
                 catch (IOException unavailable) { checkCanceled(unavailable); details = Collections.emptyMap(); complete = false; }
                 if (details == null) { details = Collections.emptyMap(); complete = false; }
                 for (String candidateId : ids) {
@@ -193,7 +205,8 @@ public final class SeasonRepository {
                         candidate = complete(candidateId, candidate);
                         if (SeasonMatcher.matchNumber(current, candidate) <= 0) { rejected.add(candidateId); continue; }
                         members.put(candidateId, candidate); deadlines.put(candidateId, clock.nowMillis() + state.ttl);
-                    } catch (IOException unavailable) { checkCanceled(unavailable); complete = false; }
+                    } catch (DeviceIdentity.IdentityNotReadyException unavailable) { throw unavailable; }
+                    catch (IOException unavailable) { checkCanceled(unavailable); complete = false; }
                 }
             }
         }
@@ -269,5 +282,9 @@ public final class SeasonRepository {
             this.retainUntil = latest;
         }
     }
-    private static final class Flight { boolean done, failed; Overview overview; }
+    private static final class Flight {
+        boolean done, failed, identityNotReady;
+        String failureReason;
+        Overview overview;
+    }
 }

@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
+import cn.hongguo.tv.account.DeviceIdentity;
 import static org.junit.Assert.*;
 
 public class SeasonDiscoveryTest {
@@ -174,5 +175,28 @@ public class SeasonDiscoveryTest {
         assertEquals("official-web-suggestion", result.source);
         assertThrows(IOException.class, () -> SeasonDiscovery.discover("春风", denied,
                 query -> { throw new IOException("fixed result-only failure"); }));
+    }
+
+    @Test public void uncommittedIdentityNeverFallsBackToWebsiteOrSuggestions() throws Exception {
+        DeviceIdentity.IdentityNotReadyException pending =
+                new DeviceIdentity.IdentityNotReadyException("LEGACY_VALIDATE");
+        AtomicInteger websiteCalls = new AtomicInteger();
+        SeasonDiscovery.Website website = new SeasonDiscovery.Website() {
+            @Override public List<Api.Series> load(String query) {
+                websiteCalls.incrementAndGet(); return Arrays.asList(row("12345678"));
+            }
+            @Override public List<Api.Series> loadSuggestions(String query) {
+                websiteCalls.incrementAndGet(); return Arrays.asList(row("23456789"));
+            }
+        };
+        try {
+            SeasonDiscovery.discover("春风", request -> { throw pending; }, website);
+            fail("Identity readiness must not be hidden by season website fallback");
+        } catch (DeviceIdentity.IdentityNotReadyException actual) {
+            assertSame(pending, actual);
+            assertEquals("设备身份初始化中，请重试", actual.getMessage());
+            assertEquals("LEGACY_VALIDATE", actual.reason());
+        }
+        assertEquals(0, websiteCalls.get());
     }
 }

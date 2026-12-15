@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import cn.hongguo.tv.account.DeviceIdentity;
 
 /** Search transport seam; account and HTTP state stay with their existing owners. */
 public final class SearchFallback {
@@ -32,10 +33,14 @@ public final class SearchFallback {
             SearchProtocol.Page page = SearchProtocol.page(response);
             if (!page.complete && page.items.isEmpty()) throw new IOException("搜索响应暂时不可用");
             return response;
+        } catch (DeviceIdentity.IdentityNotReadyException error) {
+            throw error;
         } catch (IOException error) { checkCanceled(error); original = error; }
         try {
             checkCanceled(null);
             return verified(website.load(text), details, "official-web", 10, original);
+        } catch (DeviceIdentity.IdentityNotReadyException error) {
+            throw error;
         } catch (IOException unavailable) {
             checkCanceled(unavailable);
             // A complete result feed and autocomplete are independent website routes.
@@ -45,6 +50,8 @@ public final class SearchFallback {
         try {
             checkCanceled(null);
             return verified(website.loadSuggestions(text), details, "official-web-suggestion", 8, original);
+        } catch (DeviceIdentity.IdentityNotReadyException error) {
+            throw error;
         } catch (IOException error) {
             checkCanceled(error);
             throw original;

@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import cn.hongguo.tv.account.DeviceIdentity;
 import static org.junit.Assert.*;
 
 public class SearchFallbackTest {
@@ -270,5 +271,56 @@ public class SearchFallbackTest {
                 fail("invalid query accepted");
             } catch (IOException expected) { }
         }
+    }
+
+    @Test public void identityNotReadyFromMobileIsNeverConvertedIntoOfficialWebsiteResults() throws Exception {
+        DeviceIdentity.IdentityNotReadyException pending =
+                new DeviceIdentity.IdentityNotReadyException("PENDING_REGISTER");
+        AtomicInteger websiteCalls = new AtomicInteger(), suggestionCalls = new AtomicInteger();
+        SearchFallback.Website website = new SearchFallback.Website() {
+            @Override public List<Api.Series> load(String query) throws IOException {
+                websiteCalls.incrementAndGet();
+                return Collections.singletonList(candidate("12345678", "候选"));
+            }
+            @Override public List<Api.Series> loadSuggestions(String query) throws IOException {
+                suggestionCalls.incrementAndGet();
+                return Collections.singletonList(candidate("12345678", "建议"));
+            }
+        };
+        try {
+            SearchFallback.search("你好", query -> { throw pending; }, website,
+                    ids -> Collections.emptyMap());
+            fail("Identity readiness must not be masked as an official website result");
+        } catch (DeviceIdentity.IdentityNotReadyException actual) {
+            assertSame(pending, actual);
+            assertEquals("设备身份初始化中，请重试", actual.getMessage());
+            assertEquals("PENDING_REGISTER", actual.reason());
+        }
+        assertEquals(0, websiteCalls.get());
+        assertEquals(0, suggestionCalls.get());
+    }
+
+    @Test public void identityNotReadyDuringDetailVerificationAlsoStopsSuggestions() throws Exception {
+        DeviceIdentity.IdentityNotReadyException pending =
+                new DeviceIdentity.IdentityNotReadyException("LEGACY_VALIDATE");
+        AtomicInteger suggestionCalls = new AtomicInteger();
+        SearchFallback.Website website = new SearchFallback.Website() {
+            @Override public List<Api.Series> load(String query) {
+                return Collections.singletonList(candidate("12345678", "候选"));
+            }
+            @Override public List<Api.Series> loadSuggestions(String query) {
+                suggestionCalls.incrementAndGet();
+                return Collections.singletonList(candidate("12345678", "建议"));
+            }
+        };
+        try {
+            SearchFallback.search("你好", query -> { throw new IOException("mobile fixture"); },
+                    website, ids -> { throw pending; });
+            fail("Identity readiness during details must not fall through to suggestions");
+        } catch (DeviceIdentity.IdentityNotReadyException actual) {
+            assertSame(pending, actual);
+            assertEquals("LEGACY_VALIDATE", actual.reason());
+        }
+        assertEquals(0, suggestionCalls.get());
     }
 }

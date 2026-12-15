@@ -8,6 +8,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import cn.hongguo.tv.account.DeviceIdentity;
 
 /** 搜索分页与候选解析的只读边界，便于在无网络 JVM 中验证官方数据形状。 */
 public final class SeasonSearch {
@@ -23,6 +24,7 @@ public final class SeasonSearch {
         for (int page = 0; page < 4; page++) {
             SearchProtocol.Page result;
             try { result = SearchProtocol.page(source.load(SearchProtocol.query(query, offset, passback, searchId))); }
+            catch (DeviceIdentity.IdentityNotReadyException error) { throw error; }
             catch (IOException error) { throw SeasonMatcher.unavailable(); }
             if (!result.complete) throw SeasonMatcher.unavailable();
             for (Api.Series series : result.items) {

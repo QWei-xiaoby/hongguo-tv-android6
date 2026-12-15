@@ -182,4 +182,40 @@ public class MobileVideoModelTest {
         assertTrue(query.contains("manifest_version_code=111"));
         assertFalse(query.contains("manifest_version_code=74332"));
     }
+
+    @Test public void inlineModelsUnderDataOrExactVideoIdAreAccepted() throws Exception {
+        JSONObject model = new JSONObject().put("video_list", new org.json.JSONArray()
+                .put(new JSONObject().put("main_url", "https://cdn.example/v.mp4")));
+        JSONObject inline = new JSONObject().put("code", 0).put("data", model);
+        assertNotNull(Api.findVideoModel(inline, "requested-video"));
+        assertEquals(1, Api.trackCount(inline));
+        JSONObject byId = new JSONObject().put("code", 0)
+                .put("data", new JSONObject().put("requested-video", model));
+        assertSame(model, Api.findVideoModel(byId, "requested-video"));
+        assertNull(Api.findVideoModel(byId, "other-video"));
+        assertEquals(1, Api.trackCount(byId));
+    }
+
+    @Test public void uppercaseCodeEnvelopeUsesTheSameSuccessRule() throws Exception {
+        JSONObject model = new JSONObject().put("video_list", new org.json.JSONArray().put(new JSONObject()));
+        JSONObject success = new JSONObject().put("Code", 0)
+                .put("data", new JSONObject().put("video_model", model));
+        assertSame(model, Api.findVideoModel(success, "requested-video"));
+        for (Object code : new Object[]{403, "8", 1001, "invalid"}) {
+            JSONObject failed = new JSONObject().put("Code", code)
+                    .put("data", new JSONObject().put("video_model", model));
+            assertNull(Api.findVideoModel(failed, "requested-video"));
+            assertEquals(0, Api.trackCount(failed));
+        }
+    }
+
+    @Test public void nestedVideoModelWrapperIsUnwrappedWithoutAcceptingEmptyValues() throws Exception {
+        JSONObject inner = new JSONObject().put("video_list", new org.json.JSONArray().put(new JSONObject()));
+        JSONObject wrapped = new JSONObject().put("video_model", inner.toString());
+        JSONObject response = new JSONObject().put("code", 0)
+                .put("data", new JSONObject().put("video_model", wrapped));
+        assertEquals(inner.toString(), Api.findVideoModel(response, "requested-video").toString());
+        assertEquals(0, Api.trackCount(new JSONObject().put("code", 0)
+                .put("data", new JSONObject().put("video_model", new JSONObject()))));
+    }
 }

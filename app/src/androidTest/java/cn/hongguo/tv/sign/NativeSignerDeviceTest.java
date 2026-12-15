@@ -5,10 +5,10 @@ import android.os.Build;
 import android.os.Process;
 import android.test.InstrumentationTestCase;
 import java.io.File;
-import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import cn.hongguo.tv.account.DeviceRegistration;
 
 /** Native compatibility and an optional anonymous content request; no login changes or credential output. */
 public class NativeSignerDeviceTest extends InstrumentationTestCase {
@@ -17,16 +17,14 @@ public class NativeSignerDeviceTest extends InstrumentationTestCase {
         boolean process64Bit = Process.is64Bit();
         File library = new File(context.getApplicationInfo().nativeLibraryDir, "libhongguo_signer.so");
         NativeSignerLibrary.verify(library, process64Bit);
-        Method hostAbi = cn.hongguo.tv.account.AccountApi.class.getDeclaredMethod("hostAbi");
-        hostAbi.setAccessible(true);
-        assertEquals(process64Bit ? "arm64-v8a" : "armeabi-v7a", hostAbi.invoke(null));
+        assertEquals("arm64" + "-v8a", DeviceRegistration.profile(context).get("host_abi"));
 
         // The native SDK sees a synthetic anonymous request; there is no HTTP call.
         RequestSigner.bind(context);
         Map<String, String> headers = new LinkedHashMap<>();
-        headers.put("User-Agent", "com.phoenix.read/74732");
+        headers.put("User-Agent", DeviceRegistration.userAgent(context));
         Map<String, String> signed = new RequestSigner(context).sign(
-                "https://api3-normal-lq.fqnovel.com/reading/user/info/v?version_name=7.4.7.32&version_code=74732&aid=8662", headers);
+                "https://api3-normal-lq.fqnovel.com/reading/user/info/v?version_name=7.3.9.32&version_code=73932&aid=8662", headers);
         assertTrue(signed.containsKey("X-Argus"));
         assertTrue(signed.containsKey("X-Gorgon"));
         assertTrue(signed.containsKey("X-Khronos"));
@@ -34,7 +32,7 @@ public class NativeSignerDeviceTest extends InstrumentationTestCase {
         // A second signing call exercises the ready path when only the SDK's
         // HTTP manager callback exists, as on the packaged ARM32 implementation.
         assertTrue(new RequestSigner(context).sign(
-                "https://api3-normal-lq.fqnovel.com/reading/user/info/v?version_name=7.4.7.32&version_code=74732&aid=8662", headers)
+                "https://api3-normal-lq.fqnovel.com/reading/user/info/v?version_name=7.3.9.32&version_code=73932&aid=8662", headers)
                 .containsKey("X-Gorgon"));
         assertTrue(RequestSigner.isReady());
         android.util.Log.i("HgNativeCheck", "processBits=" + (process64Bit ? 64 : 32)

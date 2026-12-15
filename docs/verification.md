@@ -1,3 +1,29 @@
+# TV 1.3.19 当前播放接口、便携 V5 签名与设备身份迁移验收
+
+2026-12-16（Asia/Shanghai），版本目标 `1.3.19` / `versionCode 35`，继续使用正式包名 `cn.hongguo.tv` 与原发布签名配置。
+
+## 已确定的测试规模与实现事实
+
+- 已执行测试：`app/src/test` 42 个 suite 共 355 项通过（0 failure/error/skip）；`tools` 测试 59 项通过；Debug/Release Gradle 构建通过。
+- V5 播放签名与接口：`PlaybackV5Test`、`PortableV5SignerGoldenTest`、`PortableV5SignerTest`、`Sm3Test` 等覆盖固定向量、canonical 查询、时间戳、摘要、安全头和篡改结果拒绝；V5 主路径之后保留 player bucket、单视频与 `video_tab` 已签名兼容路由，登录失效、风控、取消和身份未就绪立即终止，最终全失败时保留真实错误。
+- 设备身份迁移：`DeviceIdentityMigrationFileStoreTest` 与 `DeviceRegistrationTest` 等覆盖 revision 1→2 一次性迁移、每安装独立注册、候选恢复不重复注册、失败/中断恢复、跨进程锁与文件双副本恢复；注册改为已验证 JSON profile，不依赖旧本地编码组件，不携带账号 session 材料。
+- 搜索迁移窗口：`PlaybackV5Test` 覆盖搜索、季发现/季查询、详情核对与全部播放回退共用一个已提交身份快照；未提交时在手机接口、官网备用和签名器前终止，普通详情读取可继续使用 active 身份。
+- 既有修复与兼容性对照：搜索网格/快捷播放设置/下一集预热与 EOS 恢复的既有设备/JVM 验收保留在下方历史记录；参考项目 `yangbin1322/hongguo-player` 仅作公开行为与兼容性对照，本地 v1.2.37 EXE SHA-256 为 `1b139ffd28b34c71574721db0539a71e956bc9867f71faa00ac8b323fecc0297`，未复制或随包分发其代码、二进制或资源。
+- 许可与来源：V5 组件按 GPL-3.0-only 衍生代码记录；仓库已有 `THIRD_PARTY_NOTICES.md` 与 `LICENSES/GPL-3.0-only.txt`。
+
+## 隔离 Android 设备验收
+
+- 在新建隔离 MuMu Android 15 实例 1 上全新安装 `1.3.19` Debug/QA 包：冷启动 448ms，匿名设备一次注册即提交 `COMMITTED`（revision 2、attempts=1）。日志确认 V5 主路径多次返回 `code=0 tracks=5`。
+- 真实 Journey 通过：搜索 10 条、详情 129 集、本集与下一集均实际解码 1080×1920，Surface 多次采样变化且非空、媒体时钟推进；底部快捷设置同窗显示且不中断播放，倍速应用/持久化通过；真实遥控选集进入下一集，历史保存成功，缓存时间线显示下一集预热。
+- 实例 2 执行 `1.3.18` revision 1 → `1.3.19` 覆盖安装：首启完成新候选注册并持久化，第二次冷启动沿用候选在约 1 秒内提交 `COMMITTED`，`migratedFromRevision=1`、attempts=1，不重复注册；迁移后身份再次通过完整真实 Journey。
+- 受控设备测试 93/93 通过，覆盖下一集预热 7/7、底部播放设置 7/7、搜索焦点 17/17、搜索网格 6/6。旧模型回退路由独立测试 2 项及旧签名 host 对照失败：它们均返回 `HTTP 200 + 空 body`，当前产品主路径已由 V5 接管；该结果保留为上游旧路由不可用的已知边界，不改写为通过。
+
+## 许可、打包与边界
+
+- V5 Java 源文件已补充 GPL-3.0-only SPDX 头；APK 内 `assets/licenses/THIRD_PARTY_NOTICES.txt` 与 `assets/licenses/GPL-3.0-only.txt` 与仓库根文件逐字节一致，`tools/publish.py` 会在发布预检中校验。
+- 最终 Release APK `hongguo-tv-1.3.19.apk` 为 **3,302,183 字节**，SHA-256 **`d5862480d0bfa7f0d3af7ada6a85068e2f67f76e4c5ac436ec4625122e8905ca`**；`verify_apk_contents` 通过。正式包继续使用原包名、versionCode 35、非 debuggable 与原签名证书。
+- 未操作实体电视和已连接实体手机；ARM32 Android 运行时、真实账号短信/MFA、云端写入、所有电视硬件解码器与正式 Release 包整机 Journey 未在本轮覆盖。
+
 # TV 1.3.18 搜索多列与快捷设置验收
 
 2026-12-14（Asia/Shanghai）。版本为1.3.18 / code34。本轮生产改动仅为 SearchActivity/PlayerActivity 的 UI 与遥控交互，不改接口、签名、native、设备迁移或打包设备标记。所有设备操作通过 MuMu 管理器确认实例0并显式指定ADB，不操作默认连接的实体手机，不覆盖正式用户应用或清数据。以下将离线UI、匿名真实接口与媒体、正式签名构建和早期失败分开记录。

@@ -16,6 +16,10 @@ ROOT=Path(__file__).resolve().parents[1]
 REPO="dddmiku/hongguo-tv"
 API="https://api.github.com/repos/"+REPO
 DEVICE_MARKER = "assets/device.json"
+LICENSE_ASSETS = {
+    "assets/licenses/THIRD_PARTY_NOTICES.txt": Path("THIRD_PARTY_NOTICES.md"),
+    "assets/licenses/GPL-3.0-only.txt": Path("LICENSES/GPL-3.0-only.txt"),
+}
 # (ELF class, ARM machine ID). Only the 64-bit build loads libc++_shared.
 SUPPORTED_ABIS = {"arm64-v8a": (2, 183), "armeabi-v7a": (1, 40)}
 COMMON_LIBRARIES = ("libhongguo_signer.so", "libhongguo_jnidispatch.so", "libEncryptor.so")
@@ -182,6 +186,25 @@ def _verify_libraries(archive):
                 raise RuntimeError(f"APK 的 ARM{64 if elf_class == 2 else 32} 依赖缺失或架构不匹配") from None
 
 
+def _verify_license_assets(archive):
+    for member_name, source_path in LICENSE_ASSETS.items():
+        try:
+            expected = (ROOT / source_path).read_bytes()
+        except OSError:
+            raise RuntimeError("仓库根的许可或来源声明文件缺失：" + str(source_path)) from None
+        if not expected:
+            raise RuntimeError("仓库根的许可或来源声明文件为空：" + str(source_path))
+        try:
+            member = archive.getinfo(member_name)
+        except KeyError:
+            raise RuntimeError("APK 缺少许可或来源声明：" + member_name) from None
+        if member.is_dir() or member.file_size <= 0:
+            raise RuntimeError("APK 的许可或来源声明为空：" + member_name)
+        packaged = archive.read(member)
+        if hashlib.sha256(packaged).digest() != hashlib.sha256(expected).digest():
+            raise RuntimeError("APK 的许可或来源声明摘要与仓库根不一致：" + member_name)
+
+
 def verify_apk_contents(apk):
     """Read the release ZIP in place. Never extract or print its device configuration."""
     try:
@@ -196,6 +219,7 @@ def verify_apk_contents(apk):
                 names.add(key)
             _verify_marker(archive)
             _verify_libraries(archive)
+            _verify_license_assets(archive)
     except (zipfile.BadZipFile, OSError, EOFError, zlib.error, NotImplementedError):
         raise RuntimeError("无法核验 APK 归档") from None
 

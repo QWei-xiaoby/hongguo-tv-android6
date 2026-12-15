@@ -109,7 +109,13 @@ class LocalReleaseTest(unittest.TestCase):
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
         self.apk = self.root / 'hongguo-tv-1.1.3.APK'
-        self.members = {self.marker_path: self.marker}
+        self.notice_bytes = (ROOT / 'THIRD_PARTY_NOTICES.md').read_bytes()
+        self.gpl_bytes = (ROOT / 'LICENSES/GPL-3.0-only.txt').read_bytes()
+        self.members = {
+            self.marker_path: self.marker,
+            'assets/licenses/THIRD_PARTY_NOTICES.txt': self.notice_bytes,
+            'assets/licenses/GPL-3.0-only.txt': self.gpl_bytes,
+        }
         for abi, bits, machine in zip(self.abis, (2, 1), (183, 40)):
             header = b'\x7fELF' + bytes((bits, 1, 1)) + bytes(9) + bytes((3, 0, machine, 0)) + bytes(44)
             for lib in ('libhongguo_signer.so', 'libhongguo_jnidispatch.so', 'libEncryptor.so'):
@@ -118,6 +124,9 @@ class LocalReleaseTest(unittest.TestCase):
                 self.members[f'lib/{abi}/libc++_shared.so'] = header
         (self.root / 'docs').mkdir()
         (self.root / 'docs/release-notes.md').write_text('红果客厅 TV 1.1.3 · 测试\n', encoding='utf-8')
+        (self.root / 'THIRD_PARTY_NOTICES.md').write_bytes(self.notice_bytes)
+        (self.root / 'LICENSES').mkdir()
+        (self.root / 'LICENSES/GPL-3.0-only.txt').write_bytes(self.gpl_bytes)
         self.mock(publish, 'ROOT', self.root)
         self.mock(publish, 'version', return_value=('1.1.3', 14))
         self.auth = self.mock(publish, 'token', side_effect=AssertionError('unexpected credential read'))
@@ -179,7 +188,8 @@ class LocalReleaseTest(unittest.TestCase):
         self.rejected('设备配置')
 
     def test_duplicate_zip_entries_and_corrupt_archives_are_rejected(self):
-        for name in (self.marker_path, f'lib/{self.abis[0]}/libEncryptor.so'):
+        for name in (self.marker_path, f'lib/{self.abis[0]}/libEncryptor.so',
+                     'assets/licenses/GPL-3.0-only.txt'):
             self.pack(duplicate=name)
             self.rejected('重复')
         self.pack({**self.members, self.marker_path.upper(): self.marker})
@@ -202,6 +212,22 @@ class LocalReleaseTest(unittest.TestCase):
         other, target = (f'lib/{abi}/libEncryptor.so' for abi in self.abis)
         self.pack({**self.members, target: self.members[other]})
         self.rejected('依赖')
+
+    def test_missing_empty_or_mismatched_license_assets_are_rejected(self):
+        for name in publish.LICENSE_ASSETS:
+            with self.subTest(case='missing', name=name):
+                self.pack({k: v for k, v in self.members.items() if k != name})
+                self.rejected('许可')
+            with self.subTest(case='empty', name=name):
+                self.pack({**self.members, name: b''})
+                self.rejected('许可')
+            with self.subTest(case='digest', name=name):
+                self.pack({**self.members, name: b'X' * len(self.members[name])})
+                self.rejected('摘要')
+
+    def test_apk_license_assets_must_match_repository_root_copies(self):
+        (self.root / 'THIRD_PARTY_NOTICES.md').write_bytes(self.notice_bytes + b'changed')
+        self.rejected('摘要')
 
     def test_digest_filename_source_and_signature_are_checked_before_credentials(self):
         for apk, digest, commit in ((None, self.sha, self.commit), (self.apk, None, self.commit),

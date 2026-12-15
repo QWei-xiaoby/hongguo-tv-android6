@@ -6,7 +6,9 @@ import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.InterruptedIOException;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -14,6 +16,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import cn.hongguo.tv.net.Http;
+import cn.hongguo.tv.sign.PortableV5Signer;
 import cn.hongguo.tv.sign.RequestSigner;
 
 /**
@@ -30,12 +33,53 @@ public final class Api {
 
     private static final String TAG = "HgApi";
     private static final String HOST = "https://api5-normal-sinfonlinea.fqnovel.com";
+    private static final String V5_PATH = PlaybackV5.PATH;
+    private static final String PLAYER_BUCKET_PATH = "/novel/player/multi_video_model/player/v1";
+    private static final String SINGLE_MODEL_PATH = "/novel/player/video_model/v1/";
     private final RequestSigner signer;
     private final Http.Signer signerAdapter;
-    private final Context context;
-    private final cn.hongguo.tv.account.DeviceIdentityMigration.Identity candidateIdentity;
+    private final Transport transport;
+    private final PlaybackV5.Signer v5Signer;
+    private final IdentitySource identitySource;
+    private final CommittedIdentitySource committedIdentitySource;
+    private final CredentialsSource credentialsSource;
+    private final Clock clock;
     private static volatile String identityValidationStage = "NOT_STARTED";
     private static volatile int identityValidationBusinessCode = -1;
+
+    interface Transport {
+        Reply get(String url, Map<String, String> headers, Http.Signer signer) throws IOException;
+        Reply post(String url, Map<String, String> headers, byte[] body, Http.Signer signer) throws IOException;
+    }
+
+    static final class Reply {
+        final int code;
+        final String body;
+
+        Reply(int code, String body) {
+            this.code = code;
+            this.body = body == null ? "" : body;
+        }
+
+        boolean ok() { return code >= 200 && code < 300 && !body.isEmpty(); }
+    }
+
+    static final class Credentials {
+        final String cookie;
+        final String token;
+
+        Credentials(String cookie, String token) {
+            this.cookie = cookie == null ? "" : cookie;
+            this.token = token == null ? "" : token;
+        }
+
+        static final Credentials EMPTY = new Credentials("", "");
+    }
+
+    interface IdentitySource { String[] load() throws IOException; }
+    interface CommittedIdentitySource { String[] load() throws IOException; }
+    interface CredentialsSource { Credentials load(); }
+    interface Clock { long nowMillis(); }
 
     /** Fixed diagnostics only; never exposes the candidate or response. */
     public static String identityValidationStage() { return identityValidationStage; }
@@ -47,23 +91,113 @@ public final class Api {
 
     /** An anonymous, fixed candidate snapshot; never publishes or reads account credentials. */
     public Api(Context context, cn.hongguo.tv.account.DeviceIdentityMigration.Identity candidateIdentity) {
-        this.context = context.getApplicationContext();
-        this.signer = new RequestSigner(this.context);
+        final Context application = context.getApplicationContext();
+        this.signer = new RequestSigner(application);
         this.signerAdapter = this::signInto;
-        this.candidateIdentity = candidateIdentity;
+        this.transport = new HttpTransport();
+        this.v5Signer = productionV5Signer();
+        this.identitySource = () -> candidateIdentity != null
+                ? new String[]{candidateIdentity.deviceId(), candidateIdentity.installId(),
+                candidateIdentity.cdid(), "", ""}
+                : cn.hongguo.tv.account.DeviceIdentity.awaitReady(application);
+        this.committedIdentitySource = () -> candidateIdentity != null
+                ? new String[]{candidateIdentity.deviceId(), candidateIdentity.installId(),
+                candidateIdentity.cdid(), "", ""}
+                : cn.hongguo.tv.account.DeviceIdentity.awaitCommitted(application).tuple();
+        this.credentialsSource = () -> {
+            if (candidateIdentity != null) return Credentials.EMPTY;
+            cn.hongguo.tv.account.Account account =
+                    cn.hongguo.tv.account.Account.load(application);
+            return new Credentials(account.cookie, account.token);
+        };
+        this.clock = System::currentTimeMillis;
+    }
+
+    /** Dependency-injected constructor for deterministic JVM tests. */
+    Api(Transport transport, PlaybackV5.Signer v5Signer, IdentitySource identitySource,
+        CredentialsSource credentialsSource, Http.Signer legacySigner, Clock clock) {
+        this(transport, v5Signer, identitySource, identitySource == null ? null : identitySource::load,
+                credentialsSource, legacySigner, clock);
+    }
+
+    /** Dependency-injected constructor with independent active/committed identity sources. */
+    Api(Transport transport, PlaybackV5.Signer v5Signer, IdentitySource identitySource,
+        CommittedIdentitySource committedIdentitySource, CredentialsSource credentialsSource,
+        Http.Signer legacySigner, Clock clock) {
+        this.signer = null;
+        this.signerAdapter = legacySigner;
+        this.transport = transport;
+        this.v5Signer = v5Signer;
+        this.identitySource = identitySource;
+        this.committedIdentitySource = committedIdentitySource;
+        this.credentialsSource = credentialsSource;
+        this.clock = clock;
     }
 
     /** Request creation, not Activity construction, waits for background identity initialization. */
     private String[] requestIdentity() throws IOException {
-        if (candidateIdentity != null) return new String[]{candidateIdentity.deviceId(),
-                candidateIdentity.installId(), candidateIdentity.cdid(), "", ""};
-        return cn.hongguo.tv.account.DeviceIdentity.awaitReady(context);
+        return identitySource.load();
+    }
+
+    private String[] requestCommittedIdentity() throws IOException {
+        if (committedIdentitySource == null)
+            throw new cn.hongguo.tv.account.DeviceIdentity.IdentityNotReadyException("NOT_COMMITTED");
+        return committedIdentitySource.load();
     }
 
     private void signInto(String url, Map<String, String> headers, byte[] body) throws IOException {
         // The signed fallback URL may omit installation IDs. Still sign it
         // with this API instance's same request/candidate identity snapshot.
         headers.putAll(signer.sign(url, headers, body, requestIdentity()));
+    }
+
+    private static final class ProductionV5Signer {
+        static final PortableV5Signer PORTABLE = new PortableV5Signer();
+        static final PlaybackV5.Signer ADAPTER = portableV5Signer(PORTABLE);
+    }
+
+    /**
+     * Production portable-v5 adapter backed by one process-wide signer so the
+     * protocol counter advances across every Api/Activity instance.
+     */
+    static PlaybackV5.Signer productionV5Signer() {
+        return ProductionV5Signer.ADAPTER;
+    }
+
+    /** Shared delegate behind {@link #productionV5Signer()}; package-visible for tests. */
+    static PortableV5Signer productionPortableV5Signer() {
+        return ProductionV5Signer.PORTABLE;
+    }
+
+    /** Narrow production adapter, also usable by deterministic golden-vector tests. */
+    static PlaybackV5.Signer portableV5Signer(final PortableV5Signer signer) {
+        if (signer == null) throw new IllegalArgumentException("signer");
+        return new PlaybackV5.Signer() {
+            @Override public PlaybackV5.Result sign(String baseUrl, List<PlaybackV5.Query> orderedQuery,
+                                                    byte[] body, long nowMillis, String deviceId)
+                    throws IOException {
+                List<PortableV5Signer.QueryParam> params = new ArrayList<>(orderedQuery.size());
+                for (PlaybackV5.Query query : orderedQuery)
+                    params.add(new PortableV5Signer.QueryParam(query.name, query.value));
+                PortableV5Signer.Result signed =
+                        signer.sign(baseUrl, params, body, nowMillis, deviceId);
+                return new PlaybackV5.Result(signed.url, signed.headers);
+            }
+        };
+    }
+
+    private static final class HttpTransport implements Transport {
+        @Override public Reply get(String url, Map<String, String> headers, Http.Signer signer)
+                throws IOException {
+            Http.Response response = Http.get(url, headers, signer);
+            return new Reply(response.code, response.body);
+        }
+
+        @Override public Reply post(String url, Map<String, String> headers, byte[] body,
+                                    Http.Signer signer) throws IOException {
+            Http.Response response = Http.post(url, headers, body, signer);
+            return new Reply(response.code, response.body);
+        }
     }
 
     /** Anonymous candidate validation; never switches the published identity or account. */
@@ -92,6 +226,9 @@ public final class Api {
         identityValidationStage="MODEL";
         JSONObject response;
         try { response=api.videoModel(item); }
+        catch(PlaybackV5.SigningException error) {
+            identityValidationStage="MODEL_SIGNER_"+error.code();throw error;
+        }
         catch(RequestSigner.SigningException error) {
             identityValidationStage="MODEL_SIGNER_"+error.getCode();throw error;
         } catch(IOException error) { identityValidationStage="MODEL_IO";throw error; }
@@ -116,9 +253,12 @@ public final class Api {
 
     /** Snapshot used by both the actual URL and native signature input. */
     private Map<String, String> baseQuery() throws IOException {
-        String[] device = requestIdentity();
+        return baseQuery(requestIdentity());
+    }
+
+    private Map<String, String> baseQuery(String[] device) {
         Map<String, String> q = new LinkedHashMap<>(
-                cn.hongguo.tv.account.DeviceRegistration.profile(context));
+                cn.hongguo.tv.account.DeviceRegistration.profile(null));
         // manifest_version_code is only sent on the proven player routes.
         q.remove("manifest_version_code");
         q.put("device_id", device[0]);
@@ -129,17 +269,18 @@ public final class Api {
 
     private Map<String, String> headers(boolean json) {
         Map<String, String> h = new LinkedHashMap<>();
-        h.put("user-agent", cn.hongguo.tv.account.DeviceRegistration.userAgent(context));
+        h.put("user-agent", cn.hongguo.tv.account.DeviceRegistration.userAgent(null));
         h.put("accept", "application/json");
         // The desktop client always sends these two; without them the player
         // model routes answer HTTP 200 with a zero-byte body on this account.
         h.put("x-tt-store-region", "cn");
         h.put("x-tt-store-region-src", "did");
-        h.put("passport-sdk-version", "5051452");
-        if (candidateIdentity == null) {
-            cn.hongguo.tv.account.Account account = cn.hongguo.tv.account.Account.load(context);
-            if (!account.cookie.isEmpty()) h.put("cookie", account.cookie);
-            if (!account.token.isEmpty()) h.put("x-tt-token", account.token);
+        h.put("passport-sdk-version",
+                cn.hongguo.tv.account.DeviceRegistration.passportSdkVersion());
+        Credentials credentials = credentialsSource.load();
+        if (credentials != null) {
+            if (!credentials.cookie.isEmpty()) h.put("cookie", credentials.cookie);
+            if (!credentials.token.isEmpty()) h.put("x-tt-token", credentials.token);
         }
         if (json) {
             h.put("content-type", "application/json; charset=utf-8");
@@ -158,7 +299,9 @@ public final class Api {
         Map<String, String> q = new LinkedHashMap<>(base);
         if (extra != null) q.putAll(extra);
         if (needsManifestVersion(path) && q.get("manifest_version_code") == null) {
-            q.put("manifest_version_code", q.getOrDefault("version_code", "74332"));
+            q.put("manifest_version_code",
+                    q.getOrDefault("version_code",
+                            cn.hongguo.tv.account.DeviceRegistration.versionCode()));
         }
         return q.keySet().stream()
                 .map(key -> key + "=" + q.get(key))
@@ -166,7 +309,13 @@ public final class Api {
     }
 
     private String url(String path, Map<String, String> extra) throws IOException {
-        Map<String, String> q = baseQuery();
+        return url(path, extra, null);
+    }
+
+    private String url(String path, Map<String, String> extra, String[] pinnedIdentity)
+            throws IOException {
+        Map<String, String> q = pinnedIdentity == null ? baseQuery()
+                : baseQuery(pinnedIdentity);
         if (extra != null) {
             q.putAll(extra);
         }
@@ -175,9 +324,11 @@ public final class Api {
             // （与桌面端 1.5.8 同一上游契约变更，A/B 已证实该值不被比对，
             // 只要求非空）。覆盖 /novel/player/ 与 /reading/bookapi/video_tab/
             // 两条真实取流路由，其他接口保持原契约。
-            q.put("manifest_version_code", q.getOrDefault("version_code", "74332"));
+            q.put("manifest_version_code",
+                    q.getOrDefault("version_code",
+                            cn.hongguo.tv.account.DeviceRegistration.versionCode()));
         }
-        q.put("_rticket", String.valueOf(System.currentTimeMillis()));
+        q.put("_rticket", String.valueOf(clock.nowMillis()));
         StringBuilder sb = new StringBuilder(HOST).append(path).append('?');
         boolean first = true;
         for (Map.Entry<String, String> e : q.entrySet()) {
@@ -199,7 +350,32 @@ public final class Api {
     }
 
     private JSONObject get(String path, Map<String, String> extra) throws IOException {
-        Http.Response r = Http.get(url(path, extra), headers(false), signerAdapter);
+        Reply r = getReply(path, extra);
+        return jsonReply(path, r);
+    }
+
+    private JSONObject get(String path, Map<String, String> extra, String[] identity)
+            throws IOException {
+        return jsonReply(path, getReply(path, extra, identity));
+    }
+
+    private Reply getReply(String path, Map<String, String> extra) throws IOException {
+        return getReply(path, extra, null);
+    }
+
+    private Reply getReply(String path, Map<String, String> extra, String[] identity)
+            throws IOException {
+        return transport.get(url(path, extra, identity), headers(false), signerFor(identity));
+    }
+
+    /** A pinned request signs only with its own identity snapshot. */
+    private Http.Signer signerFor(String[] identity) {
+        if (identity == null || signer == null) return signerAdapter;
+        final String[] frozen = identity.clone();
+        return (url, headers, body) -> headers.putAll(signer.sign(url, headers, body, frozen));
+    }
+
+    private JSONObject jsonReply(String path, Reply r) throws IOException {
         if (!r.ok()) {
             throw new IOException("接口无响应（HTTP " + r.code + "）");
         }
@@ -213,8 +389,26 @@ public final class Api {
     }
 
     private JSONObject post(String path, String jsonBody) throws IOException {
+        return post(path, jsonBody, null);
+    }
+
+    private JSONObject post(String path, String jsonBody, String[] identity) throws IOException {
+        if (V5_PATH.equals(path)) {
+            String[] pinned = identity == null ? requestCommittedIdentity() : identity;
+            return jsonReply(path, postV5Reply(
+                    jsonBody.getBytes(StandardCharsets.UTF_8), pinned));
+        }
+        return jsonReply(path, postLegacyReply(path, jsonBody, identity));
+    }
+
+    private Reply postLegacyReply(String path, String jsonBody) throws IOException {
+        return postLegacyReply(path, jsonBody, null);
+    }
+
+    private Reply postLegacyReply(String path, String jsonBody, String[] identity)
+            throws IOException {
         Map<String,String> requestHeaders = headers(true);
-        byte[] bytes = jsonBody.getBytes("UTF-8");
+        byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
         if (path.startsWith("/novel/player/")) {
             try {
                 cn.hongguo.tv.account.ContentBody body = new cn.hongguo.tv.account.ContentBody(new JSONObject(jsonBody));
@@ -223,15 +417,26 @@ public final class Api {
                 requestHeaders.put("x-ss-stub", body.digest);
             } catch (org.json.JSONException error) { throw new IOException("请求格式异常"); }
         }
-        Http.Response r = Http.post(url(path, null), requestHeaders, bytes, signerAdapter);
-        if (!r.ok()) {
-            throw new IOException("接口无响应（HTTP " + r.code + "）");
-        }
-        try {
-            return new JSONObject(r.body);
-        } catch (Exception e) {
-            throw new IOException("响应格式异常");
-        }
+        return transport.post(url(path, null, identity), requestHeaders, bytes,
+                signerFor(identity));
+    }
+
+    /**
+     * Raw UTF-8 JSON + branch-tuned v5 signature. The URL, raw body and signed
+     * headers are validated as one unit before the transport sees them; no
+     * gzip pass and no second signing callback may alter them.
+     */
+    private Reply postV5Reply(byte[] body) throws IOException {
+        return postV5Reply(body, requestCommittedIdentity());
+    }
+
+    private Reply postV5Reply(byte[] body, String[] identity) throws IOException {
+        Credentials credentials = credentialsSource == null ? null : credentialsSource.load();
+        if (credentials == null) credentials = Credentials.EMPTY;
+        long now = clock.nowMillis();
+        PlaybackV5.Request signed = PlaybackV5.signAndVerify(
+                v5Signer, identity, credentials.cookie, credentials.token, now, body);
+        return transport.post(signed.url, signed.headers, signed.body, null);
     }
 
     /** 首页推荐流（列表类接口，理论上可免签，这里仍走签名保持一致性）。 */
@@ -740,13 +945,24 @@ public final class Api {
 
     /** 手机、官网完整结果、官网建议依次降级，展示前独立核对作品详情。 */
     public JSONObject search(String query) throws IOException {
-        return SearchFallback.search(query,
-                text -> get("/reading/bookapi/search/tab/v", SearchProtocol.query(text, "0", "", "")),
-                new OfficialWebSearch(), this::searchDetails);
+        return search(query, new OfficialWebSearch());
     }
 
-    private Map<String, SeasonMatcher.Metadata> searchDetails(List<String> ids) throws IOException {
-        JSONObject raw = post("/novel/player/multi_video_detail/v1/", episodesBody(join(ids)));
+    JSONObject search(String query, SearchFallback.Website website) throws IOException {
+        SearchFallback.validQuery(query);
+        SearchFallback.checkCanceled(null);
+        String[] identity = requestCommittedIdentity();
+        return SearchFallback.search(query,
+                text -> get("/reading/bookapi/search/tab/v",
+                        SearchProtocol.query(text, "0", "", ""), identity),
+                website,
+                ids -> searchDetails(ids, identity));
+    }
+
+    private Map<String, SeasonMatcher.Metadata> searchDetails(List<String> ids, String[] identity)
+            throws IOException {
+        JSONObject raw = post("/novel/player/multi_video_detail/v1/",
+                episodesBody(join(ids)), identity);
         return verifiedSearchDetails(ids, raw);
     }
 
@@ -766,14 +982,20 @@ public final class Api {
 
     /** 季发现用的有界搜索，搜索结果仅作为待核对官方详情的候选。 */
     public List<Series> seasonSearch(String query) throws IOException {
-        return SeasonSearch.find(query, q -> get("/reading/bookapi/search/tab/v", q));
+        final String[][] identity = new String[1][];
+        return SeasonSearch.find(query, q -> {
+            if (identity[0] == null) identity[0] = requestCommittedIdentity();
+            return get("/reading/bookapi/search/tab/v", q, identity[0]);
+        });
     }
 
     /** 季发现复用候选来源，官方季关系及集数仍由 SeasonRepository 单独核验。 */
     public SeasonDiscovery.Result seasonDiscovery(String query) throws IOException {
-        return SeasonDiscovery.discover(query,
-                params -> get("/reading/bookapi/search/tab/v", params),
-                new OfficialWebSearch());
+        final String[][] identity = new String[1][];
+        return SeasonDiscovery.discover(query, params -> {
+            if (identity[0] == null) identity[0] = requestCommittedIdentity();
+            return get("/reading/bookapi/search/tab/v", params, identity[0]);
+        }, new OfficialWebSearch());
     }
 
     /** 官方季身份；批量响应可省略集列表，匹配成员由仓库补单剧详情。 */
@@ -1019,47 +1241,184 @@ public final class Api {
      * 换成已注册身份后立刻回 5 档（360p~1080p，全 bytevc1）。
      */
     public JSONObject videoModel(String vid) throws IOException {
-        // Contract 1: legacy player-bucket route.
-        JSONObject modern = multiVideoModel(vid);
-        int code = modern.optInt("code", 0);
-        if (code==401||code==403||code==8||code==1001) throw new IOException("手机登录态已失效，请重新登录后播放");
-        if (code==110001||code==100001||code==100002) throw new IOException("手机播放暂时受限，请稍后重试");
-        if (findVideoModel(modern, vid) != null) return modern;
-        // Contract 2: the plain /novel/player/multi_video_model/v1/ route the
-        // desktop client uses. The player-bucket route can return 200+0 bytes
-        // while this one still serves the real model.
-        JSONObject plain = plainMultiVideoModel(vid);
-        int plainCode = plain.optInt("code", 0);
-        if (plainCode==401||plainCode==403||plainCode==8||plainCode==1001) throw new IOException("手机登录态已失效，请重新登录后播放");
-        if (findVideoModel(plain, vid) != null) return plain;
+        if (!PlaybackV5.isVideoId(vid)) throw new IOException("分集编号无效");
+        checkCancelled();
+        // Search and every playback route share one committed snapshot; an
+        // uncommitted identity must short-circuit before any route is touched.
+        String[] identity = requestCommittedIdentity();
+        IOException lastError = null;
+        PlaybackV5.SigningException v5SigningError = null;
+
+        // Contract 1: verified portable-v5 raw multi-model route.
+        try {
+            Reply reply = postV5Reply(PlaybackV5.body(vid), identity);
+            requireTerminalHttp(reply);
+            if (reply.ok()) {
+                JSONObject response = parseJson(reply);
+                rejectTerminalBusinessCode(response);
+                Log.d(TAG, "v5MultiVideoModel " + vid + " code=" + businessCode(response)
+                        + " tracks=" + trackCount(response));
+                if (findVideoModel(response, vid) != null) return response;
+            } else {
+                lastError = new IOException("接口无响应（HTTP " + reply.code + "）");
+            }
+        } catch (TerminalPlaybackException error) {
+            throw error;
+        } catch (PlaybackV5.SigningException error) {
+            rethrowIfCancelled(error);
+            v5SigningError = error;
+            lastError = error;
+            Log.w(TAG, "v5MultiVideoModel 签名失败，继续兼容路由");
+        } catch (IOException error) {
+            rethrowIfCancelled(error);
+            lastError = error;
+            Log.w(TAG, "v5MultiVideoModel 失败，继续兼容路由");
+        }
+        checkCancelled();
+
+        // Contract 2: legacy player-bucket route (gzip + existing signer).
+        try {
+            JSONObject modern = legacyPlayerBucketModel(vid, identity);
+            if (modern != null) {
+                rejectTerminalBusinessCode(modern);
+                Log.d(TAG, "multiVideoModel " + vid + " code=" + businessCode(modern)
+                        + " tracks=" + trackCount(modern));
+                if (findVideoModel(modern, vid) != null) return modern;
+            }
+        } catch (TerminalPlaybackException error) {
+            throw error;
+        } catch (IOException error) {
+            rethrowIfCancelled(error);
+            lastError = error;
+            Log.w(TAG, "multiVideoModel 失败，保留后续兜底");
+        }
+        checkCancelled();
+
+        // Contract 3: signed single-video model route.
+        try {
+            JSONObject single = singleVideoModel(vid, identity);
+            if (single != null) {
+                rejectTerminalBusinessCode(single);
+                Log.d(TAG, "singleVideoModel " + vid + " code=" + businessCode(single)
+                        + " tracks=" + trackCount(single));
+                if (findVideoModel(single, vid) != null) return single;
+            }
+        } catch (TerminalPlaybackException error) {
+            throw error;
+        } catch (IOException error) {
+            rethrowIfCancelled(error);
+            lastError = error;
+            Log.w(TAG, "singleVideoModel 失败，保留 GET 兜底");
+        }
+        checkCancelled();
+
+        // Contract 4: legacy video_tab GET fallback, with one retry on empty body.
         Map<String, String> q = new LinkedHashMap<>();
         q.put("video_id", vid);
         q.put("need_all_video_definition", "1");
-        JSONObject j;
-        try {
-            j = get("/reading/bookapi/video_tab/video_model/v1/", q);
-        } catch (IOException empty) {
-            // 桌面端 1.5.8 同款契约：空体或格式异常时再给一次机会，
-            // 偶发 0 字节响应重试即可恢复。
-            j = get("/reading/bookapi/video_tab/video_model/v1/", q);
+        JSONObject j = null;
+        IOException tabError = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            checkCancelled();
+            try {
+                Reply reply = getReply("/reading/bookapi/video_tab/video_model/v1/", q, identity);
+                requireTerminalHttp(reply);
+                if (!reply.ok()) {
+                    tabError = new IOException("接口无响应（HTTP " + reply.code + "）");
+                    continue;
+                }
+                j = parseJson(reply);
+                rejectTerminalBusinessCode(j);
+                break;
+            } catch (TerminalPlaybackException error) {
+                throw error;
+            } catch (IOException error) {
+                rethrowIfCancelled(error);
+                tabError = error;
+            }
         }
-        if (j == null || j.optInt("code", -1) != 0) {
-            // 单档 GET 路由本次不可用（空体/业务失败），继续走批量接口兜底。
-            Log.w(TAG, "videoModel " + vid + " 单档接口不可用，回退批量接口");
+        if (j == null) {
+            if (v5SigningError != null) throw v5SigningError;
+            throw tabError == null ? new IOException("接口无响应") : tabError;
         }
-        Log.d(TAG, "videoModel " + vid + " code=" + j.optInt("code")
+        if (j.optInt("code", -1) != 0) {
+            Log.w(TAG, "videoModel " + vid + " 单档接口不可用");
+        }
+        Log.d(TAG, "videoModel " + vid + " code=" + businessCode(j)
                 + " tracks=" + trackCount(j));
-        if (trackCount(j) >= 2) {
-            return j;
+        if (trackCount(j) >= 2) return j;
+        // Preserve the existing last chance for a one-track GET response:
+        // the batch route can still return all definitions.
+        try {
+            JSONObject alt = legacyPlayerBucketModel(vid, identity);
+            if (alt != null) {
+                rejectTerminalBusinessCode(alt);
+                return trackCount(alt) > trackCount(j) ? alt : j;
+            }
+        } catch (TerminalPlaybackException error) {
+            throw error;
+        } catch (IOException error) {
+            rethrowIfCancelled(error);
         }
-        // 只回一档时试批量接口：它对 need_all_video_definition 的处理路径不同，
-        // 单档接口被降级时批量接口有时仍给全档位。
-        JSONObject alt = multiVideoModel(vid);
-        return trackCount(alt) > trackCount(j) ? alt : j;
+        return j;
     }
 
-    /** 批量取流接口。biz_param 的字段与桌面端一致，少一个都可能只回单档。 */
-    private JSONObject multiVideoModel(String vid) throws IOException {
+    private static final class TerminalPlaybackException extends IOException {
+        TerminalPlaybackException(String message) { super(message); }
+    }
+
+    private static void checkCancelled() throws InterruptedIOException {
+        if (Thread.currentThread().isInterrupted())
+            throw new InterruptedIOException("播放请求已取消");
+    }
+
+    private static boolean cancelled(Throwable error) {
+        return Thread.currentThread().isInterrupted()
+                || (error instanceof InterruptedIOException
+                && "播放请求已取消".equals(error.getMessage()));
+    }
+
+    private static void rethrowIfCancelled(IOException error) throws IOException {
+        if (cancelled(error)) {
+            if (!Thread.currentThread().isInterrupted()) Thread.currentThread().interrupt();
+            if (error instanceof InterruptedIOException
+                    && "播放请求已取消".equals(error.getMessage())) throw error;
+            throw new InterruptedIOException("播放请求已取消");
+        }
+    }
+
+    private static void requireTerminalHttp(Reply reply) throws IOException {
+        if (reply.code == 401 || reply.code == 403)
+            throw new TerminalPlaybackException("手机登录态已失效，请重新登录后播放");
+    }
+
+    private static int businessCode(JSONObject response) {
+        if (response == null) return 0;
+        Object raw = response.has("code") ? response.opt("code")
+                : response.has("Code") ? response.opt("Code") : null;
+        if (raw == null) return 0;
+        try { return Integer.parseInt(String.valueOf(raw)); }
+        catch (NumberFormatException error) { return 0; }
+    }
+
+    private static void rejectTerminalBusinessCode(JSONObject response) throws IOException {
+        int code = businessCode(response);
+        if (code == 401 || code == 403 || code == 8 || code == 1001)
+            throw new TerminalPlaybackException("手机登录态已失效，请重新登录后播放");
+        if (code == 110001 || code == 100001 || code == 100002)
+            throw new TerminalPlaybackException("手机播放暂时受限，请稍后重试");
+    }
+
+    private static JSONObject parseJson(Reply reply) throws IOException {
+        try {
+            return new JSONObject(reply.body);
+        } catch (Exception error) {
+            throw new IOException("响应格式异常");
+        }
+    }
+
+    /** Existing gzip signed player-bucket route. */
+    private JSONObject legacyPlayerBucketModel(String vid, String[] identity) throws IOException {
         org.json.JSONObject biz = new org.json.JSONObject();
         try {
             biz.put("detail_page_version", 0);
@@ -1077,42 +1436,39 @@ public final class Api {
             body.put("biz_param", biz);
             body.put("mixed_video_id_map", map);
             body.put("dr_scene", "player");
-            JSONObject j = post("/novel/player/multi_video_model/player/v1", body.toString());
-            Log.d(TAG, "multiVideoModel " + vid + " code=" + j.optInt("code")
-                    + " tracks=" + trackCount(j));
-            return j;
-        } catch (Exception e) {
-            Log.w(TAG, "multiVideoModel 失败，保留 GET 结果", e);
-            return new JSONObject();
-        }
+            Reply reply = postLegacyReply(PLAYER_BUCKET_PATH, body.toString(), identity);
+            requireTerminalHttp(reply);
+            if (!reply.ok()) throw new IOException("接口无响应（HTTP " + reply.code + "）");
+            return parseJson(reply);
+        } catch (TerminalPlaybackException error) { throw error; }
+        catch (org.json.JSONException error) { throw new IOException("请求格式异常"); }
     }
 
-    /** Desktop-compatible batch route: /novel/player/multi_video_model/v1/. */
-    private JSONObject plainMultiVideoModel(String vid) {
+    /** Official signed single-video fallback route. */
+    private JSONObject singleVideoModel(String vid, String[] identity) throws IOException {
+        org.json.JSONObject biz = new org.json.JSONObject();
         try {
-            org.json.JSONObject biz = new org.json.JSONObject();
             biz.put("detail_page_version", 0);
             biz.put("device_level", 3);
             biz.put("disable_digg_stat", false);
             biz.put("disable_video_relate_book", false);
+            biz.put("from_video_id", "");
             biz.put("need_all_video_definition", true);
             biz.put("need_mp4_align", false);
+            biz.put("source", 1);
             biz.put("use_os_player", false);
             biz.put("use_server_dns", false);
-            biz.put("video_platform", 1024);
-            org.json.JSONObject map = new org.json.JSONObject();
-            map.put("1", new org.json.JSONArray().put(vid));
+            biz.put("video_platform", 3);
             org.json.JSONObject body = new org.json.JSONObject();
+            body.put("video_id", vid);
+            body.put("content_type", 1004);
             body.put("biz_param", biz);
-            body.put("mixed_video_id_map", map);
-            JSONObject j = post("/novel/player/multi_video_model/v1/", body.toString());
-            Log.d(TAG, "plainMultiVideoModel " + vid + " code=" + j.optInt("code")
-                    + " tracks=" + trackCount(j));
-            return j;
-        } catch (Exception e) {
-            Log.w(TAG, "plainMultiVideoModel 失败", e);
-            return new JSONObject();
-        }
+            Reply reply = postLegacyReply(SINGLE_MODEL_PATH, body.toString(), identity);
+            requireTerminalHttp(reply);
+            if (!reply.ok()) throw new IOException("接口无响应（HTTP " + reply.code + "）");
+            return parseJson(reply);
+        } catch (TerminalPlaybackException error) { throw error; }
+        catch (org.json.JSONException error) { throw new IOException("请求格式异常"); }
     }
 
     /**
@@ -1139,56 +1495,83 @@ public final class Api {
         return 0;
     }
 
-    /** 在响应里定位 video_model 对象，兼容「字符串包裹」和「按 vid 分桶」两种形态。 */
+    /** 在响应里定位 video_model 对象，严格按请求 vid 分桶并兼容内联模型。 */
     public static JSONObject findVideoModel(JSONObject resp, String vid) {
-        if (resp == null || (resp.has("code") && !"0".equals(String.valueOf(resp.opt("code"))))) {
-            return null;
-        }
+        if (resp == null || !successEnvelope(resp)) return null;
         JSONObject data = resp.optJSONObject("data");
-        if (data == null) {
+        if (data == null) return null;
+        if (data.has("video_model_data"))
+            return resolveVideoModelMap(data.opt("video_model_data"), vid);
+        if (data.has("1004"))
+            return resolveVideoModelMap(data.opt("1004"), vid);
+        if (looksLikeVideoMap(data, vid))
+            return resolveVideoModelMap(data, vid);
+        if (data.has("video_model"))
+            return decodeVideoModel(data.opt("video_model"));
+        // Inline model directly under data (e.g. data.video_list).
+        if (data.has("video_list")) return decodeVideoModel(data);
+        return null;
+    }
+
+    private static boolean successEnvelope(JSONObject response) {
+        if (response.has("code"))
+            return "0".equals(String.valueOf(response.opt("code")));
+        if (response.has("Code"))
+            return "0".equals(String.valueOf(response.opt("Code")));
+        return true;
+    }
+
+    private static boolean looksLikeVideoMap(JSONObject data, String vid) {
+        java.util.Iterator<String> keys = data.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            if ("video_model".equals(key)) continue;
+            JSONObject entry = data.optJSONObject(key);
+            if (entry != null && (entry.has("video_model") || entry.has("video_list")))
+                return true;
+        }
+        return vid != null && data.optJSONObject(vid) != null
+                && (data.has("video_model") || data.optJSONObject(vid).has("video_model"));
+    }
+
+    private static JSONObject resolveVideoModelMap(Object raw, String vid) {
+        if (!(raw instanceof JSONObject)) return null;
+        JSONObject map = (JSONObject) raw;
+        String key = vid;
+        if (key == null) {
+            if (map.length() != 1) return null;
+            key = map.keys().next();
+        }
+        if (!map.has(key)) return null;
+        Object entry = map.opt(key);
+        if (entry instanceof JSONObject) {
+            JSONObject object = (JSONObject) entry;
+            if (object.has("video_model"))
+                return decodeVideoModel(object.opt("video_model"));
+            if (object.has("video_list")) return decodeVideoModel(object);
             return null;
         }
-        JSONObject node = data;
-        boolean mapped = false;
-        if (data.has("video_model_data")) {
-            node = data.optJSONObject("video_model_data");
-            mapped = true;
-        } else if (data.has("1004")) {
-            node = data.optJSONObject("1004");
-            mapped = true;
-        }
-        if (node == null) return null;
-        if (!mapped) {
-            java.util.Iterator<String> keys = node.keys();
-            while (keys.hasNext()) {
-                String key = keys.next();
-                JSONObject entry = node.optJSONObject(key);
-                if (!"video_model".equals(key) && entry != null && entry.has("video_model")) {
-                    mapped = true;
-                    break;
-                }
+        return decodeVideoModel(entry);
+    }
+
+    private static JSONObject decodeVideoModel(Object raw) {
+        for (int depth = 0; depth < 4; depth++) {
+            if (raw instanceof String) {
+                String text = (String) raw;
+                if (text.isEmpty()) return null;
+                try { raw = new JSONObject(text); }
+                catch (Exception ignored) { return null; }
             }
-        }
-        if (mapped || !node.has("video_model")) {
-            if (vid == null) {
-                if (node.length() != 1) return null;
-                vid = node.keys().next();
+            if (!(raw instanceof JSONObject)) return null;
+            JSONObject object = (JSONObject) raw;
+            if (object.length() == 0) return null;
+            if (!object.has("video_list") && object.has("video_model")) {
+                raw = object.opt("video_model");
+                continue;
             }
-            node = node.optJSONObject(vid);
-            if (node == null) return null;
+            return object;
         }
-        Object raw = node.opt("video_model");
-        JSONObject model;
-        if (raw instanceof JSONObject) {
-            model = (JSONObject) raw;
-        } else if (raw instanceof String && !((String) raw).isEmpty()) {
-            try {
-                model = new JSONObject((String) raw);
-            } catch (Exception ignored) {
-                return null;
-            }
-        } else return null;
-        return model;
+        return null;
     }
 
     /**
@@ -1224,8 +1607,9 @@ public final class Api {
         }
         pairs.add("codec_type=1");
         String endpoint = uri.getScheme() + "://" + uri.getRawAuthority() + uri.getRawPath() + "?" + String.join("&", pairs);
-        Http.Response response = Http.get(endpoint, headers(false), signerAdapter);
-        if (!response.ok() || response.body == null || response.body.isEmpty()) return null;
+        String[] identity = requestCommittedIdentity();
+        Reply response = transport.get(endpoint, headers(false), signerFor(identity));
+        if (!response.ok()) return null;
         JSONObject payload;
         try { payload = new JSONObject(response.body); } catch (org.json.JSONException error) { return null; }
         if (payload.optInt("code", -1) != 0) return null;

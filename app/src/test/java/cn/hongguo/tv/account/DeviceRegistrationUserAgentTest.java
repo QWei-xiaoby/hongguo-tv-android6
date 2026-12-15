@@ -7,11 +7,9 @@ import static org.junit.Assert.*;
 public final class DeviceRegistrationUserAgentTest {
     @Test public void nativeContentUserAgentIncludesTheCompleteAndroidBuildContract() {
         String value = DeviceRegistration.userAgent(null);
-        assertTrue("The distribution package and version must be retained", value.startsWith("com.phoenix.read/74732 "));
-        assertTrue("The anonymous player route requires the Android environment portion", value.contains("(Linux; U; Android "));
-        assertTrue("The language and device separators must be preserved", value.contains("; zh_CN; "));
-        assertTrue("The platform Build component must be present", value.contains("; Build/"));
-        assertTrue("The content HTTP SDK format must be complete", value.endsWith(";tt-ok/3.12.13.20)"));
+        assertEquals("com.phoenix.read/73932 (Linux; U; Android 16; zh_CN; 25053RT47C; "
+                + "Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 "
+                + "QuicVersion:c67e9834 2025-09-08)", value);
         assertFalse("A UA cannot introduce another header", value.contains("\r") || value.contains("\n"));
         assertFalse("A UA cannot include an installation query", value.contains("device_id") || value.contains("iid="));
     }
