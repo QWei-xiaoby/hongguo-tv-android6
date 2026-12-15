@@ -126,6 +126,7 @@ public class SearchActivity extends TvActivity {
         go.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         go.setAllCaps(false);
         go.setOnClickListener(v -> doSearch(input.getText().toString().trim()));
+        TvFocus.enableSingleTapActivation(go);
         bar.addView(go);
 
         root.addView(bar);

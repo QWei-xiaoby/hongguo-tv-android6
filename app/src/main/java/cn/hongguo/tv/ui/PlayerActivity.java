@@ -16,9 +16,11 @@ import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.GridLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.json.JSONArray;
@@ -1244,25 +1246,33 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
         if (seasonOverview == null || seasonOverview.items.isEmpty()
                 || seasonPicker != null && seasonPicker.isShowing()) return;
         List<SeasonRepository.Season> items = seasonOverview.items;
-        String[] labels = new String[items.size()];
-        int selected = -1;
+        List<PickerCell> cells = new ArrayList<>();
         for (int i = 0; i < items.size(); i++) {
             SeasonRepository.Season season = items.get(i);
             boolean current = seriesId.equals(season.series.seriesId);
-            if (current) selected = i;
-            labels[i] = "第 " + season.number + " 季 · " + season.series.title + " · "
-                    + season.series.episodeCount + " 集" + (current ? " · 正在播放" : "");
+            final int choice = i;
+            String label = "第 " + season.number + " 季" + (current ? " · 正在播放" : "") + "\n"
+                    + season.series.title + "\n" + season.series.episodeCount + " 集";
+            cells.add(new PickerCell(label, "player-season:" + season.series.seriesId,
+                    "第 " + season.number + " 季，" + season.series.title + "，"
+                            + season.series.episodeCount + " 集" + (current ? "，正在播放" : ""),
+                    current, () -> {
+                if (seasonPicker != null) seasonPicker.dismiss();
+                selectSeason(items.get(choice));
+            }));
         }
+        PickerGrid picker = buildPickerGrid(cells, 3, 190,
+                72, 14, 4, true, "player-season-panel", "player-season-scroll",
+                "player-season-grid");
         android.app.AlertDialog.Builder builder = new android.app.AlertDialog.Builder(this)
                 .setTitle(seasonOverview.complete ? "全部季" : "已找到 " + items.size() + " 季 · 可刷新")
-                .setSingleChoiceItems(labels, selected, (dialog, which) -> {
-                    dialog.dismiss();
-                    selectSeason(items.get(which));
-                }).setNegativeButton("返回播放", null)
+                .setView(picker.panel)
+                .setNegativeButton("返回播放", null)
                 .setNeutralButton("刷新", (dialog, which) -> loadSeasonOverview(true, true));
         if (!nextError.isEmpty() && retrySeason != null)
             builder.setPositiveButton("重试切季", (dialog, which) -> selectSeason(retrySeason));
         seasonPicker = builder.show();
+        focusPickerWindow(seasonPicker, picker);
     }
 
     private void prepareNextSeason() {
@@ -1688,8 +1698,191 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
     }
     private void showEpisodePicker(){
         if (!playbackUiActive() || episodePicker != null && episodePicker.isShowing()) return;
-        String[] labels=new String[episodes.size()];for(int i=0;i<labels.length;i++)labels[i]="第 "+episodes.get(i).num+" 集";
-        episodePicker=new android.app.AlertDialog.Builder(this).setTitle("选集").setSingleChoiceItems(labels,index,(d,which)->{d.dismiss();requestedStartPosition=0;play(which);}).setNegativeButton("返回播放",null).show();
+        if (episodes.isEmpty()) return;
+        List<PickerCell> cells = new ArrayList<>();
+        int selected = Math.max(0, Math.min(index, episodes.size() - 1));
+        for (int i = 0; i < episodes.size(); i++) {
+            final int choice = i;
+            Ep episode = episodes.get(i);
+            boolean current = i == selected;
+            String label = String.format(Locale.US, "%02d", episode.num);
+            cells.add(new PickerCell(label, "player-episode:" + episode.num,
+                    (current ? "当前集，第 " : "播放第 ") + episode.num + " 集",
+                    current, () -> {
+                if (episodePicker != null) episodePicker.dismiss();
+                requestedStartPosition = 0;
+                play(choice);
+            }));
+        }
+        PickerGrid picker = buildPickerGrid(cells, 12, 48,
+                40, 13, 1, false, "player-episode-panel", "player-episode-scroll",
+                "player-episode-grid");
+        episodePicker = new android.app.AlertDialog.Builder(this)
+                .setTitle("选集")
+                .setView(picker.panel)
+                .setNegativeButton("返回播放", null)
+                .show();
+        focusPickerWindow(episodePicker, picker);
+    }
+
+    private static final class PickerCell {
+        final String label, tag, description;
+        final boolean selected;
+        final Runnable action;
+
+        PickerCell(String label, String tag, String description, boolean selected, Runnable action) {
+            this.label = label;
+            this.tag = tag;
+            this.description = description;
+            this.selected = selected;
+            this.action = action;
+        }
+    }
+
+    private static final class PickerGrid {
+        final LinearLayout panel;
+        final ScrollView scroll;
+        final GridLayout grid;
+        final List<View> buttons;
+
+        PickerGrid(LinearLayout panel, ScrollView scroll, GridLayout grid, List<View> buttons) {
+            this.panel = panel;
+            this.scroll = scroll;
+            this.grid = grid;
+            this.buttons = buttons;
+        }
+    }
+
+    /** Compact, focus-linked grid used by episode and season selection. */
+    private PickerGrid buildPickerGrid(List<PickerCell> cells, int maxColumns,
+                                       int minCellWidthDp, int minCellHeightDp, int textSizeSp,
+                                       int maxLines, boolean cardText, String panelTag,
+                                       String scrollTag, String gridTag) {
+        int gap = dp(6);
+        int dialogWidth = pickerDialogWidth();
+        int usableWidth = Math.max(1, dialogWidth - dp(72));
+        int longest = 0;
+        android.text.TextPaint paint = new android.text.TextPaint();
+        paint.setTextSize(android.util.TypedValue.applyDimension(
+                android.util.TypedValue.COMPLEX_UNIT_SP, textSizeSp,
+                getResources().getDisplayMetrics()));
+        if (!cardText) {
+            for (PickerCell cell : cells) {
+                longest = Math.max(longest, (int) Math.ceil(paint.measureText(cell.label)));
+            }
+        }
+        int minCell = Math.max(dp(minCellWidthDp), longest + dp(12));
+        int columns = Math.max(1, Math.min(maxColumns, (usableWidth + gap) / (minCell + gap)));
+        int cellWidth = Math.max(1, (usableWidth - gap * (columns - 1)) / columns);
+        int maxContentHeight = pickerContentHeight();
+        int rowCount = Math.max(1, (cells.size() + columns - 1) / columns);
+        android.graphics.Paint.FontMetricsInt metrics = paint.getFontMetricsInt();
+        int estimatedCellHeight = Math.max(dp(minCellHeightDp),
+                (metrics.descent - metrics.ascent) * maxLines + dp(cardText ? 16 : 10));
+        int desiredHeight = Math.min(maxContentHeight,
+                rowCount * (estimatedCellHeight + gap) + dp(12));
+
+        LinearLayout panel = TvUi.column(this);
+        panel.setTag(panelTag);
+        panel.setPadding(dp(16), dp(4), dp(16), dp(4));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setTag(scrollTag);
+        scroll.setFocusable(false);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setClipToPadding(false);
+        GridLayout grid = new GridLayout(this);
+        grid.setTag(gridTag);
+        grid.setColumnCount(columns);
+        grid.setRowCount(rowCount);
+        grid.setAlignmentMode(GridLayout.ALIGN_BOUNDS);
+        grid.setUseDefaultMargins(false);
+        grid.setPadding(dp(4), dp(4), dp(4), dp(4));
+        grid.setClipChildren(false);
+        grid.setClipToPadding(false);
+
+        List<List<View>> rows = new ArrayList<>();
+        List<View> buttons = new ArrayList<>();
+        for (int i = 0; i < cells.size(); i++) {
+            PickerCell cell = cells.get(i);
+            if (i % columns == 0) rows.add(new ArrayList<>());
+            TextView button = TvUi.tab(this, cell.label, cell.selected, cell.action);
+            button.setTag(cell.tag);
+            button.setContentDescription(cell.description);
+            button.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, textSizeSp);
+            button.setMaxLines(maxLines);
+            button.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            button.setMinHeight(dp(minCellHeightDp));
+            button.setPadding(dp(cardText ? 10 : 3), dp(cardText ? 8 : 5),
+                    dp(cardText ? 10 : 3), dp(cardText ? 8 : 5));
+            if (cardText) button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            GridLayout.LayoutParams params = new GridLayout.LayoutParams(
+                    GridLayout.spec(rows.size() - 1), GridLayout.spec(i % columns));
+            params.width = cellWidth;
+            params.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            params.setMargins(0, 0, i % columns == columns - 1 ? 0 : gap, gap);
+            grid.addView(button, params);
+            rows.get(rows.size() - 1).add(button);
+            buttons.add(button);
+        }
+        TvFocus.linkRows(rows);
+        scroll.addView(grid, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                desiredHeight));
+        return new PickerGrid(panel, scroll, grid, buttons);
+    }
+
+    private int pickerDialogWidth() {
+        int screenWidth = getResources().getDisplayMetrics().widthPixels;
+        return Math.min(dp(760), (int) (screenWidth * 0.92f));
+    }
+
+    private int pickerContentHeight() {
+        android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
+        float fontScale = getResources().getConfiguration().fontScale;
+        int chrome = dp(fontScale > 1.4f ? 160 : 120);
+        int dialogHeight = (int) (metrics.heightPixels * 0.88f);
+        return Math.max(dp(160), Math.min(dp(360), dialogHeight - chrome));
+    }
+
+    private void focusPickerWindow(android.app.AlertDialog picker, PickerGrid content) {
+        if (picker == null || content == null || content.buttons.isEmpty()) return;
+        int selected = -1;
+        for (int i = 0; i < content.buttons.size(); i++) {
+            if (content.buttons.get(i).isSelected()) { selected = i; break; }
+        }
+        if (selected < 0) selected = 0;
+        final View target = content.buttons.get(selected);
+        android.view.Window window = picker.getWindow();
+        View decor = window == null ? null : window.getDecorView();
+        final Runnable apply = () -> {
+            if (!picker.isShowing() || !target.isAttachedToWindow()) return;
+            target.requestFocus();
+            content.scroll.post(() -> {
+                int offset = Math.max(0, target.getTop() - content.scroll.getHeight() / 3);
+                content.scroll.scrollTo(0, offset);
+            });
+        };
+        if (decor != null) {
+            if (target.getWidth() > 0) decor.post(apply);
+            else {
+                final android.view.ViewTreeObserver observer = target.getViewTreeObserver();
+                android.view.ViewTreeObserver.OnGlobalLayoutListener listener =
+                        new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+                            @Override public void onGlobalLayout() {
+                                if (!picker.isShowing() || !target.isAttachedToWindow()) {
+                                    observer.removeOnGlobalLayoutListener(this);
+                                    return;
+                                }
+                                if (target.getWidth() <= 0) return;
+                                if (observer.isAlive()) observer.removeOnGlobalLayoutListener(this);
+                                apply.run();
+                            }
+                        };
+                observer.addOnGlobalLayoutListener(listener);
+            }
+        }
+        if (window != null) window.setLayout(pickerDialogWidth(), ViewGroup.LayoutParams.WRAP_CONTENT);
     }
 
     private void togglePause() {

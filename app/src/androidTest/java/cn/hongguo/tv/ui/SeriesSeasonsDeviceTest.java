@@ -2,6 +2,7 @@ package cn.hongguo.tv.ui;
 
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.graphics.Rect;
 import android.os.Bundle;
 import android.test.InstrumentationTestCase;
 import android.view.KeyEvent;
@@ -25,6 +26,7 @@ public class SeriesSeasonsDeviceTest extends InstrumentationTestCase {
     private Object field(String name){try{Field field=SeriesDialog.class.getDeclaredField(name);field.setAccessible(true);return field.get(sheet);}catch(Exception error){throw new AssertionError(error);}}
     private void waitFor(String label,Supplier<Boolean> test,long timeout)throws Exception{long end=System.currentTimeMillis()+timeout;while(System.currentTimeMillis()<end){if(main(test))return;Thread.sleep(100);}fail(label);}
     private View tag(String value){return ((AlertDialog)field("dialog")).getWindow().getDecorView().findViewWithTag(value);}
+    private int dp(int value){return Math.round(value*activity.getResources().getDisplayMetrics().density);}
     private boolean contains(View view,String text){if(view instanceof TextView&&((TextView)view).getText().toString().contains(text))return true;if(view instanceof ViewGroup){ViewGroup group=(ViewGroup)view;for(int i=0;i<group.getChildCount();i++)if(contains(group.getChildAt(i),text))return true;}return false;}
     @Override protected void setUp()throws Exception{super.setUp();QaAccountFixture.requireAnonymous(getInstrumentation().getTargetContext());}
     @Override protected void tearDown()throws Exception{main(()->{if(sheet!=null)((AlertDialog)field("dialog")).dismiss();if(activity!=null)activity.finish();return null;});super.tearDown();}
@@ -39,6 +41,25 @@ public class SeriesSeasonsDeviceTest extends InstrumentationTestCase {
         waitFor("没有显示官方两季卡片",()->tag("detail-season:"+FIRST)!=null&&tag("detail-season:"+SECOND)!=null&&tag("detail-first").isEnabled(),120000);
         assertTrue(main(()->contains(tag("detail-season:"+FIRST),"79 集")&&contains(tag("detail-season:"+SECOND),"111 集")));
         assertTrue(main(()->tag("detail-season:"+FIRST).isSelected()));
+        waitFor("紧凑详情首屏没有完整显示第一排 13 集",()->{
+            View first=tag("detail-ep:1"),thirteenth=tag("detail-ep:13");
+            android.widget.ScrollView viewport=(android.widget.ScrollView)((View)field("body")).getParent();
+            if(first==null||thirteenth==null||!first.isShown()||!thirteenth.isShown()
+                    ||first.getTop()!=thirteenth.getTop()||first.getHeight()<=0)return false;
+            return first.getBottom()<=viewport.getHeight()
+                    &&thirteenth.getRight()<=viewport.getWidth();
+        },10000);
+        assertTrue("详情头图、季卡或首排选集没有保持紧凑布局",main(()->{
+            View cover=tag("detail-cover"),first=tag("detail-ep:1"),thirteenth=tag("detail-ep:13"),firstSeason=tag("detail-season:"+FIRST),secondSeason=tag("detail-season:"+SECOND);
+            android.widget.ScrollView viewport=(android.widget.ScrollView)((View)field("body")).getParent();
+            float density=activity.getResources().getDisplayMetrics().density;
+            int coverWidth=Math.round(cover.getWidth()/density),coverHeight=Math.round(cover.getHeight()/density);
+            int[] firstPos=new int[2],secondPos=new int[2];firstSeason.getLocationOnScreen(firstPos);secondSeason.getLocationOnScreen(secondPos);
+            return coverWidth>=64&&coverWidth<=76&&coverHeight>=88&&coverHeight<=100
+                    &&first.getTop()==thirteenth.getTop()&&first.getBottom()<=viewport.getHeight()
+                    &&thirteenth.getRight()<=viewport.getWidth()
+                    &&firstSeason.getHeight()<=dp(68)&&firstPos[1]==secondPos[1];
+        }));
         main(()->{View resume=tag("detail-resume");(resume==null?tag("detail-first"):resume).requestFocus();return null;});
         getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN);getInstrumentation().waitForIdleSync();
         boolean refreshFocused="detail-seasons-retry".equals(main(()->((AlertDialog)field("dialog")).getCurrentFocus().getTag()));

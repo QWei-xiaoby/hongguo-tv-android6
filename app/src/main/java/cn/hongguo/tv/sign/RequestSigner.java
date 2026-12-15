@@ -55,6 +55,18 @@ public final class RequestSigner {
         return sdkInitialized && httpManager!=0L;
     }
 
+    enum ContextAction { REUSE, INITIALIZE, BLOCK }
+
+    /**
+     * A ready native session is process-wide. Once one identity context has
+     * initialized successfully, another context must not reset the same SDK.
+     */
+    static ContextAction contextAction(String initializedContext, String requestContext, boolean ready) {
+        if (initializedContext == null || initializedContext.isEmpty()) return ContextAction.INITIALIZE;
+        if (!initializedContext.equals(requestContext)) return ContextAction.BLOCK;
+        return ready ? ContextAction.REUSE : ContextAction.INITIALIZE;
+    }
+
     /** Fixed diagnostic codes and messages only; request bytes and native exception text never escape. */
     public static final class SigningException extends IOException {
         private final String code;
@@ -66,7 +78,8 @@ public final class RequestSigner {
         private static boolean recognized(String code) {
             return "ABI_MISMATCH".equals(code) || "INTEGRITY".equals(code) || "LOAD".equals(code)
                     || "CONFIG".equals(code) || "INITIALIZE".equals(code) || "SIGN".equals(code)
-                    || "CONTEXT".equals(code) || "REQUEST".equals(code);
+                    || "CONTEXT".equals(code) || "CONTEXT_SWITCH".equals(code)
+                    || "REQUEST".equals(code);
         }
         private static String messageFor(String code) {
             if ("ABI_MISMATCH".equals(code)) return "播放组件位数与当前进程不匹配";
@@ -75,6 +88,7 @@ public final class RequestSigner {
             if ("CONFIG".equals(code)) return "播放组件配置异常";
             if ("INITIALIZE".equals(code)) return "播放组件初始化失败";
             if ("CONTEXT".equals(code)) return "播放组件尚未就绪";
+            if ("CONTEXT_SWITCH".equals(code)) return "播放组件上下文已锁定，请重启应用";
             if ("REQUEST".equals(code)) return "请求头格式不正确";
             return "内容验证暂不可用";
         }
@@ -110,7 +124,7 @@ public final class RequestSigner {
                 }
                 if(!output.containsKey("X-Argus")||!output.containsKey("X-Gorgon")||!output.containsKey("X-Khronos"))
                     throw new SigningException("SIGN");
-                failed=false;lastFailure="";
+                failed=false;lastFailure="";initializationStage="READY";
                 return output;
             }catch(SigningException error){failed=true;lastFailure=error.getMessage();throw error;}
             catch(Throwable error){failed=true;lastFailure="内容验证暂不可用";throw new SigningException("SIGN");}
@@ -201,7 +215,13 @@ public final class RequestSigner {
             loaded=true;
         }
         afterLoadHttpManager=MS.sHttpManager!=0L;
-        if(requestContext.equals(initializedContext) && hasUsableManager(initialized,manager,MS.sHttpManager))return;
+        boolean ready=hasUsableManager(initialized,manager,MS.sHttpManager);
+        ContextAction action=contextAction(initializedContext,requestContext,ready);
+        if(action==ContextAction.REUSE)return;
+        if(action==ContextAction.BLOCK){
+            initializationStage="CONTEXT_MISMATCH";
+            throw new SigningException("CONTEXT_SWITCH");
+        }
         initialized=false;manager=0L;
         initializedContext="";
         environmentCompleted=false;sdkInitializeAccepted=false;

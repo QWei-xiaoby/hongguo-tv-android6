@@ -49,6 +49,7 @@ public class MainActivity extends TvActivity {
     private TextView status,updateBtn,accountBtn;
     private View firstAction;
     private int page,genre,offset;
+    private int browseColumns,layoutWidth;
     private String theme="",sort="hot_score",themeName="全部题材";
     private int generation;
     private int pendingHomeRails;
@@ -73,17 +74,19 @@ public class MainActivity extends TvActivity {
     }
 
     private void buildUi(){
-        root=TvUi.column(this);root.setBackgroundColor(TvUi.BG);root.setPadding(dp(48),dp(20),dp(48),dp(14));
-        header=TvUi.row(this);root.addView(header,new LinearLayout.LayoutParams(-1,dp(56)));buildHeader();
-        status=TvUi.text(this,"好故事，值得在大屏上看。",14,TvUi.DIM);status.setPadding(0,dp(8),0,dp(4));root.addView(status);
+        root=TvUi.column(this);root.setBackgroundColor(TvUi.BG);root.setPadding(dp(48),dp(12),dp(48),dp(10));
+        header=TvUi.row(this);root.addView(header,new LinearLayout.LayoutParams(-1,dp(44)));buildHeader();
+        status=TvUi.text(this,"好故事，值得在大屏上看。",13,TvUi.DIM);status.setPadding(0,dp(4),0,dp(2));root.addView(status);
         scroll=new ScrollView(this);scroll.setFocusable(false);scroll.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);scroll.setClipToPadding(false);scroll.setVerticalScrollBarEnabled(false);
-        content=TvUi.column(this);content.setPadding(0,dp(8),0,dp(18));content.setClipChildren(false);content.setClipToPadding(false);scroll.addView(content,new ScrollView.LayoutParams(-1,-2));root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        content=TvUi.column(this);content.setPadding(0,dp(2),0,dp(8));content.setClipChildren(false);content.setClipToPadding(false);
+        content.addOnLayoutChangeListener((v,l,t,r,b,oldL,oldT,oldR,oldB)->onContentWidthChanged(r-l));
+        scroll.addView(content,new ScrollView.LayoutParams(-1,-2));root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         setContentView(root);navigation.get(0).requestFocus();
     }
 
     private void buildHeader(){
         View old=getCurrentFocus();String oldTag=old==null?null:old.getTag() instanceof String?(String)old.getTag():null;header.removeAllViews();navigation.clear();
-        LinearLayout brand=TvUi.column(this);TextView name=TvUi.heading(this,"红果客厅",22);name.setTextColor(TvUi.ACCENT);brand.addView(name);TextView hint=TvUi.text(this,"让故事占满这一刻",11,TvUi.DIM);hint.setPadding(0,dp(4),0,0);brand.addView(hint);header.addView(brand,new LinearLayout.LayoutParams(dp(144),-2));
+        LinearLayout brand=TvUi.column(this);TextView name=TvUi.heading(this,"红果客厅",20);name.setTextColor(TvUi.ACCENT);brand.addView(name);TextView hint=TvUi.text(this,"让故事占满这一刻",10,TvUi.DIM);hint.setPadding(0,dp(2),0,0);brand.addView(hint);header.addView(brand,new LinearLayout.LayoutParams(dp(128),-2));
         addNav("精选",page==0,()->switchPage(0),"nav-home");addNav("片库",page==1,()->switchPage(1),"nav-browse");
         addNav("排行",false,()->{userNavigated=true;startActivity(new Intent(this,RankingsActivity.class));},"nav-rank");
         addNav("追剧",false,()->startActivity(LibraryActivity.intent(this,true)),"nav-favorites");addNav("历史",false,()->startActivity(LibraryActivity.intent(this,false)),"nav-history");
@@ -93,7 +96,7 @@ public class MainActivity extends TvActivity {
         updateBtn=addNav("更新",false,this::checkUpdate,"nav-update");linkNavigation();
         if(oldTag!=null){View restored=header.findViewWithTag(oldTag);if(restored!=null)restored.requestFocus();}
     }
-    private TextView addNav(String title,boolean selected,Runnable action,String tag){TextView b=TvUi.tab(this,title,selected,action);b.setTag(tag);b.setPadding(dp(13),0,dp(13),0);header.addView(b,new LinearLayout.LayoutParams(-2,dp(44)));navigation.add(b);return b;}
+    private TextView addNav(String title,boolean selected,Runnable action,String tag){TextView b=TvUi.tab(this,title,selected,action);b.setTag(tag);b.setPadding(dp(11),0,dp(11),0);header.addView(b,new LinearLayout.LayoutParams(-2,dp(44)));navigation.add(b);return b;}
     private void updateAccount(){if(accountBtn!=null){String value=Account.load(this).loggedIn()?"账号":"登录";accountBtn.setText(value);accountBtn.setContentDescription(value);}}
     private void switchPage(int next){if(page==next){if(firstAction!=null)firstAction.requestFocus();return;}page=next;scroll.scrollTo(0,0);sections.clear();buildHeader();load(false);}
     private void linkNavigation(){for(int i=0;i<navigation.size();i++){TextView v=navigation.get(i);v.setNextFocusLeftId(navigation.get(Math.max(0,i-1)).getId());v.setNextFocusRightId(navigation.get(Math.min(navigation.size()-1,i+1)).getId());if(firstAction!=null)v.setNextFocusDownId(firstAction.getId());}}
@@ -196,7 +199,7 @@ public class MainActivity extends TvActivity {
             if(hot!=null&&!hot.isEmpty())rail("hot_score","正在热播",hot);
             if(fresh!=null&&!fresh.isEmpty())rail("online_time","新鲜上架",fresh);
         }
-        if(sections.isEmpty()){LinearLayout empty=TvUi.column(this);empty.setPadding(dp(28),dp(44),dp(28),dp(32));empty.setBackground(TvFocus.round(this,18,TvUi.SURFACE,0,0));empty.addView(TvUi.heading(this,"好故事正在路上",26));TextView message=TvUi.text(this,"浏览片单无需登录。请检查网络后重试，本机历史仍可离线查看。",16,TvUi.DIM);message.setPadding(0,dp(12),0,dp(22));empty.addView(message);TextView retry=TvUi.button(this,"重新加载",true,()->load(true));retry.setTag("retry-catalog");empty.addView(retry);content.addView(empty);focusRows.add(java.util.Collections.singletonList(retry));if(firstAction==null)firstAction=retry;}
+        if(sections.isEmpty()){LinearLayout empty=TvUi.column(this);empty.setPadding(dp(22),dp(22),dp(22),dp(20));empty.setBackground(TvFocus.round(this,16,TvUi.SURFACE,0,0));empty.addView(TvUi.heading(this,"好故事正在路上",22));TextView message=TvUi.text(this,"浏览片单无需登录。请检查网络后重试，本机历史仍可离线查看。",14,TvUi.DIM);message.setPadding(0,dp(8),0,dp(14));empty.addView(message);TextView retry=TvUi.button(this,"重新加载",true,()->load(true));retry.setTag("retry-catalog");empty.addView(retry);content.addView(empty);focusRows.add(java.util.Collections.singletonList(retry));if(firstAction==null)firstAction=retry;}
         TvFocus.linkRows(focusRows);linkNavigation();
         if(!focusRows.isEmpty())for(View v:focusRows.get(0))v.setNextFocusUpId(navigation.get(page).getId());
         content.post(()->{if(isDestroyed())return;if(contentFocus&&focusTag!=null){View restored=content.findViewWithTag(focusTag);if(restored!=null){restored.requestFocus();scroll.scrollTo(0,scrollY);}else if(firstAction!=null)firstAction.requestFocus();}else if(!initiallyFocused&&!userNavigated&& !sections.isEmpty()&&firstAction!=null){firstAction.requestFocus();initiallyFocused=true;}else scroll.scrollTo(0,scrollY);});
@@ -204,15 +207,15 @@ public class MainActivity extends TvActivity {
     private boolean isWithin(View view,ViewGroup parent){while(view!=null){if(view==parent)return true;android.view.ViewParent p=view.getParent();view=p instanceof View?(View)p:null;}return false;}
 
     private void hero(Api.Series s){
-        LinearLayout hero=TvUi.row(this);GradientDrawable bg=TvUi.backdrop();bg.setCornerRadius(dp(20));bg.setStroke(dp(1),0xFF34465D);hero.setBackground(bg);hero.setPadding(dp(24),dp(12),dp(24),dp(12));
-        hero.addView(TvUi.poster(this,s.cover,92,124));LinearLayout copy=TvUi.column(this);copy.setPadding(dp(28),0,0,0);copy.addView(TvUi.text(this,"今夜，遇见一个好故事",12,TvUi.ACCENT));
-        TextView title=TvUi.heading(this,s.title,24);title.setMaxLines(2);title.setEllipsize(android.text.TextUtils.TruncateAt.END);title.setPadding(0,dp(4),0,dp(2));copy.addView(title);
-        copy.addView(TvUi.text(this,(s.episodeCount>0?s.episodeCount+" 集  ·  ":"")+(!s.category.isEmpty()?s.category:GENRES[genre]),13,TvUi.DIM));
-        TextView play=TvUi.button(this,"选集播放  ›",true,()->SeriesDialog.show(this,s,library));play.setTag("hero:"+s.seriesId);copy.addView(play,new LinearLayout.LayoutParams(dp(144),dp(40)));firstAction=play;focusRows.add(java.util.Collections.singletonList(play));hero.addView(copy,new LinearLayout.LayoutParams(0,-2,1));content.addView(hero,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout hero=TvUi.row(this);GradientDrawable bg=TvUi.backdrop();bg.setCornerRadius(dp(16));bg.setStroke(dp(1),0xFF34465D);hero.setBackground(bg);hero.setPadding(dp(16),dp(4),dp(16),dp(4));
+        hero.addView(TvUi.poster(this,s.cover,60,80));LinearLayout copy=TvUi.column(this);copy.setPadding(dp(16),0,dp(12),0);copy.addView(TvUi.text(this,"今夜，遇见一个好故事",10,TvUi.ACCENT));
+        TextView title=TvUi.heading(this,s.title,20);title.setMaxLines(1);title.setEllipsize(android.text.TextUtils.TruncateAt.END);title.setPadding(0,dp(2),0,dp(1));copy.addView(title);
+        copy.addView(TvUi.text(this,(s.episodeCount>0?s.episodeCount+" 集  ·  ":"")+(!s.category.isEmpty()?s.category:GENRES[genre]),12,TvUi.DIM));
+        TextView play=TvUi.button(this,"选集播放  ›",true,()->SeriesDialog.show(this,s,library));play.setTag("hero:"+s.seriesId);play.setTextSize(14);firstAction=play;focusRows.add(java.util.Collections.singletonList(play));hero.addView(copy,new LinearLayout.LayoutParams(0,-2,1));hero.addView(play,new LinearLayout.LayoutParams(dp(132),dp(44)));content.addView(hero,new LinearLayout.LayoutParams(-1,-2));
     }
     private void recent(List<WatchRecord> rows, String owner){
-        LinearLayout line=TvUi.row(this);line.setPadding(0,dp(16),0,0);List<View> focus=new ArrayList<>();
-        for(WatchRecord r:rows){String title=r.title.isEmpty()?"继续上次的故事":r.title;TextView button=TvUi.button(this,"继续 · "+title+"  第 "+r.episode+" 集",false,()->resumeFromHome(owner, r.seriesId));button.setTag("recent:"+r.seriesId);button.setSingleLine();button.setEllipsize(android.text.TextUtils.TruncateAt.END);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(44),1);p.setMargins(0,0,dp(12),0);line.addView(button,p);focus.add(button);}
+        LinearLayout line=TvUi.row(this);line.setPadding(0,dp(6),0,dp(2));List<View> focus=new ArrayList<>();
+        for(WatchRecord r:rows){String title=r.title.isEmpty()?"继续上次的故事":r.title;TextView button=TvUi.button(this,"继续 · "+title+"  第 "+r.episode+" 集",false,()->resumeFromHome(owner, r.seriesId));button.setTag("recent:"+r.seriesId);button.setSingleLine();button.setEllipsize(android.text.TextUtils.TruncateAt.END);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(44),1);p.setMargins(0,0,dp(8),0);line.addView(button,p);focus.add(button);}
         content.addView(line);focusRows.add(focus);
         if (firstAction == null) firstAction = focus.get(0);
     }
@@ -320,37 +323,49 @@ public class MainActivity extends TvActivity {
         if (request.work != null) request.work.cancel(true);
         request.dialog.dismiss();
     }
-    private void sectionTitle(String value){LinearLayout row=TvUi.row(this);row.setPadding(0,dp(18),0,dp(12));row.addView(TvUi.heading(this,value,20),new LinearLayout.LayoutParams(0,-2,1));row.addView(TvUi.text(this,"左右选择 · 确定查看",12,TvUi.DIM));content.addView(row);}
+    private void sectionTitle(String value){LinearLayout row=TvUi.row(this);row.setPadding(0,dp(4),0,dp(2));row.addView(TvUi.heading(this,value,18),new LinearLayout.LayoutParams(0,-2,1));row.addView(TvUi.text(this,"左右选择 · 确定查看",11,TvUi.DIM));content.addView(row);}
     private void rail(String section,String title,List<Api.Series> items){
         sectionTitle(title);HorizontalScrollView sv=new HorizontalScrollView(this);sv.setHorizontalScrollBarEnabled(false);sv.setFocusable(false);sv.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);sv.setClipToPadding(false);sv.setClipChildren(false);
         LinearLayout row=TvUi.row(this);List<View> focus=new ArrayList<>();
-        for(Api.Series s:items){View card=card(s,132,section);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(dp(144),-2);p.setMargins(0,0,dp(14),dp(4));row.addView(card,p);focus.add(card);}
+        for(Api.Series s:items){View card=card(s,72,96,13,1,10,section);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(dp(80),-2);p.setMargins(0,0,dp(8),dp(2));row.addView(card,p);focus.add(card);}
         sv.addView(row);content.addView(sv,new LinearLayout.LayoutParams(-1,-2));focusRows.add(focus);
     }
-    private View card(Api.Series s,int posterWidth,String section){
-        LinearLayout card=TvUi.column(this);card.setId(View.generateViewId());card.setTag("series:"+s.seriesId+":"+section);card.setPadding(dp(6),dp(6),dp(6),dp(10));TvFocus.applyCard(card,this,12);card.setContentDescription(s.title+(s.episodeCount>0?"，"+s.episodeCount+" 集":""));
-        card.addView(TvUi.poster(this,s.cover,posterWidth,posterWidth<=132?posterWidth*12/11:posterWidth*4/3));TextView title=TvUi.heading(this,s.title,16);title.setMaxLines(posterWidth<=132?1:2);title.setMinLines(posterWidth<=132?1:2);title.setEllipsize(android.text.TextUtils.TruncateAt.END);title.setPadding(dp(6),dp(8),dp(6),0);card.addView(title);
+    private View card(Api.Series s,int posterWidth,int posterHeight,int titleSize,int titleLines,int metaSize,String section){
+        LinearLayout card=TvUi.column(this);boolean rail="hot_score".equals(section)||"online_time".equals(section);card.setId(View.generateViewId());card.setTag("series:"+s.seriesId+":"+section);card.setGravity(rail?Gravity.START:Gravity.CENTER_HORIZONTAL);card.setPadding(dp(4),dp(3),dp(4),dp(4));TvFocus.applyCard(card,this,10);card.setContentDescription(s.title+(s.episodeCount>0?"，"+s.episodeCount+" 集":""));
+        card.addView(TvUi.poster(this,s.cover,posterWidth,posterHeight));TextView title=TvUi.heading(this,s.title,titleSize);title.setMaxLines(titleLines);title.setMinLines(titleLines);title.setGravity(rail?Gravity.START:Gravity.CENTER_HORIZONTAL);title.setEllipsize(android.text.TextUtils.TruncateAt.END);title.setPadding(dp(2),dp(3),dp(2),0);card.addView(title);
         WatchRecord watched=library.store().find(library.owner(),s.seriesId);String subtitle=watched!=null?"看到第 "+watched.episode+" 集":s.episodeCount>0?s.episodeCount+" 集" :s.category;
-        TextView meta=TvUi.text(this,subtitle,11,watched!=null?TvUi.ACCENT:TvUi.DIM);meta.setPadding(dp(6),dp(4),dp(6),0);meta.setSingleLine();meta.setEllipsize(android.text.TextUtils.TruncateAt.END);card.addView(meta);card.setOnClickListener(v->SeriesDialog.show(this,s,library));return card;
+        TextView meta=TvUi.text(this,subtitle,metaSize,watched!=null?TvUi.ACCENT:TvUi.DIM);meta.setGravity(rail?Gravity.START:Gravity.CENTER_HORIZONTAL);meta.setPadding(dp(2),dp(1),dp(2),0);meta.setSingleLine();meta.setEllipsize(android.text.TextUtils.TruncateAt.END);card.addView(meta);card.setOnClickListener(v->SeriesDialog.show(this,s,library));return card;
     }
 
     private void filters(){
-        TextView heading=TvUi.heading(this,"探索片库",26);heading.setPadding(0,0,0,dp(18));content.addView(heading);
-        List<View> genres=new ArrayList<>();LinearLayout genreRow=TvUi.row(this);
-        for(int i=0;i<GENRES.length;i++){final int selected=i;TextView button=TvUi.tab(this,GENRES[i],genre==i,()->{if(genre!=selected){genre=selected;theme="";themeName="全部题材";themes=new ArrayList<>();load(false);loadThemes();}});button.setTag("genre:"+i);genreRow.addView(button);genres.add(button);}
-        content.addView(genreRow);focusRows.add(genres);firstAction=genres.get(genre);
-        HorizontalScrollView themesScroll=new HorizontalScrollView(this);themesScroll.setFocusable(false);themesScroll.setHorizontalScrollBarEnabled(false);LinearLayout themeRow=TvUi.row(this);themeRow.setPadding(0,dp(8),0,dp(8));List<View> themeFocus=new ArrayList<>();
+        LinearLayout toolbar=TvUi.row(this);List<View> toolbarFocus=new ArrayList<>();
+        TextView heading=TvUi.heading(this,"探索片库",20);heading.setPadding(0,0,dp(12),0);toolbar.addView(heading);
+        for(int i=0;i<GENRES.length;i++){final int selected=i;TextView button=TvUi.tab(this,GENRES[i],genre==i,()->{if(genre!=selected){genre=selected;theme="";themeName="全部题材";themes=new ArrayList<>();load(false);loadThemes();}});button.setPadding(dp(10),0,dp(10),0);button.setTag("genre:"+i);toolbar.addView(button,new LinearLayout.LayoutParams(-2,dp(44)));toolbarFocus.add(button);}
+        String[][] orders={{"热门","hot_score"},{"最新","online_time"},{"最多追剧","hot_collect"}};
+        for(String[] order:orders){TextView b=TvUi.tab(this,order[0],sort.equals(order[1]),()->{sort=order[1];load(false);});b.setPadding(dp(10),0,dp(10),0);b.setTag("sort:"+order[1]);toolbar.addView(b,new LinearLayout.LayoutParams(-2,dp(44)));toolbarFocus.add(b);}
+        toolbar.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));TextView refresh=TvUi.button(this,"刷新片单",false,()->load(true));refresh.setTag("refresh-catalog");toolbar.addView(refresh);toolbarFocus.add(refresh);toolbar.setPadding(0,0,0,dp(4));
+        HorizontalScrollView toolbarScroll=new HorizontalScrollView(this);toolbarScroll.setFocusable(false);toolbarScroll.setHorizontalScrollBarEnabled(false);toolbarScroll.setFillViewport(true);toolbarScroll.addView(toolbar,new android.widget.FrameLayout.LayoutParams(-1,-2));content.addView(toolbarScroll);focusRows.add(toolbarFocus);firstAction=toolbar.findViewWithTag("genre:"+genre);
+        HorizontalScrollView themesScroll=new HorizontalScrollView(this);themesScroll.setFocusable(false);themesScroll.setHorizontalScrollBarEnabled(false);LinearLayout themeRow=TvUi.row(this);List<View> themeFocus=new ArrayList<>();
         addTheme(themeRow,themeFocus,"全部题材","");for(String[] t:themes)if(t.length>=2&&!t[1].isEmpty())addTheme(themeRow,themeFocus,t[0],t[1]);themesScroll.addView(themeRow);content.addView(themesScroll);focusRows.add(themeFocus);
-        LinearLayout sorting=TvUi.row(this);List<View> sortFocus=new ArrayList<>();String[][] orders={{"热门","hot_score"},{"最新","online_time"},{"最多追剧","hot_collect"}};
-        for(String[] order:orders){TextView b=TvUi.tab(this,order[0],sort.equals(order[1]),()->{sort=order[1];load(false);});b.setTag("sort:"+order[1]);sorting.addView(b);sortFocus.add(b);}
-        sorting.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));TextView refresh=TvUi.button(this,"刷新片单",false,()->load(true));refresh.setTag("refresh-catalog");sorting.addView(refresh);sortFocus.add(refresh);sorting.setPadding(0,0,0,dp(18));content.addView(sorting);focusRows.add(sortFocus);
     }
-    private void addTheme(LinearLayout row,List<View> focus,String name,String id){TextView b=TvUi.tab(this,name,theme.equals(id),()->{theme=id;themeName=name;load(false);});b.setTag("theme:"+id);row.addView(b);focus.add(b);}
+    private void addTheme(LinearLayout row,List<View> focus,String name,String id){TextView b=TvUi.tab(this,name,theme.equals(id),()->{theme=id;themeName=name;load(false);});b.setPadding(dp(10),0,dp(10),0);b.setTag("theme:"+id);row.addView(b,new LinearLayout.LayoutParams(-2,dp(44)));focus.add(b);}
     private void grid(List<Api.Series> items){
-        final int cols=5;for(int from=0;from<items.size();from+=cols){LinearLayout row=TvUi.row(this);List<View> focus=new ArrayList<>();for(int i=0;i<cols;i++){if(from+i<items.size()){View card=card(items.get(from+i),146,"browse");LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);p.setMargins(0,0,i==cols-1?0:dp(14),dp(16));row.addView(card,p);focus.add(card);}else row.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));}content.addView(row);focusRows.add(focus);}
+        int width=content.getWidth()>0?content.getWidth():Math.max(dp(240),getResources().getDisplayMetrics().widthPixels-dp(96));
+        final int cols=columnsForBrowse(width);browseColumns=cols;final int gap=dp(8);
+        for(int from=0;from<items.size();from+=cols){LinearLayout row=TvUi.row(this);List<View> focus=new ArrayList<>();for(int i=0;i<cols;i++){if(from+i<items.size()){View card=card(items.get(from+i),84,110,13,2,10,"browse");LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);p.setMargins(0,0,i==cols-1?0:gap,dp(6));row.addView(card,p);focus.add(card);}else{View spacer=new View(this);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,1,1);p.setMargins(0,0,i==cols-1?0:gap,0);row.addView(spacer,p);}}content.addView(row);focusRows.add(focus);}
         if (moreAvailable) {
             TextView more=TvUi.button(this,loadingMore?"加载中…":"查看更多",false,this::loadMore);more.setTag("catalog-more");more.setEnabled(!loadingMore);content.addView(more,new LinearLayout.LayoutParams(dp(160),dp(44)));focusRows.add(java.util.Collections.singletonList(more));
         }
+    }
+    private int columnsForBrowse(int widthPx){
+        int gap=dp(8),minCard=dp(104);
+        return Math.max(1,Math.min(7,(widthPx+gap)/(minCard+gap)));
+    }
+    private void onContentWidthChanged(int width){
+        if(width<=0||width==layoutWidth)return;
+        layoutWidth=width;int next=columnsForBrowse(width);
+        if(next!=browseColumns&&page==1&&!isDestroyed()){browseColumns=next;content.post(()->{if(page==1&&!isDestroyed())render();});}
+        else browseColumns=next;
     }
     private void loadMore(){
         if (loadingMore || !moreAvailable) return;

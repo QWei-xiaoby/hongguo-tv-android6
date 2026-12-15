@@ -156,6 +156,7 @@ public class AccountActivity extends TvActivity {
         back.setAllCaps(false);
         back.setPadding(dp(16), 0, dp(16), 0);
         back.setOnClickListener(v -> finish());
+        TvFocus.enableSingleTapActivation(back);
         top.addView(back, new LinearLayout.LayoutParams(dp(96), dp(34)));
         TextView title = new TextView(this);
         title.setText("账号与同步");
@@ -810,6 +811,7 @@ public class AccountActivity extends TvActivity {
         logout.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         logout.setAllCaps(false);
         logout.setOnClickListener(v -> doLogout());
+        TvFocus.enableSingleTapActivation(logout);
         box.addView(logout);
         return box;
     }

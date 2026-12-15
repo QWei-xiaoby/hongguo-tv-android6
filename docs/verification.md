@@ -1,3 +1,34 @@
+# TV 1.3.20 升级首启身份竞态、触屏首击与全页面密度验收
+
+2026-12-16（Asia/Shanghai），版本 `1.3.20` / `versionCode 36`。正式包名仍为 `cn.hongguo.tv`，沿用原发布签名，并同时包含 ARM64 与 ARM32 依赖。
+
+## 根因与实现
+
+- 用户在一加手机上疑为“更新后旧进程没有退出”。设备证据是否定的：系统覆盖更新时以 `killDueToPackageUpdate` 终止旧进程，随后自动启动新版本进程；用户再次手动重开后页面故障仍出现。真正的根因是新进程首启的设备身份迁移竞态：候选新身份尚未提交时，旧身份仍被发布给部分普通请求，候选校验和播放请求却可能使用新身份，交替操作使签名器切换全局上下文并重新初始化失败，最终显示“播放组件初始化失败”。冷启动后身份已提交，只走单一上下文，因此恢复。
+- `DeviceIdentity` 改为 committed-only：旧身份只保留在磁盘迁移状态，不进入运行时；`awaitReady`、`awaitSnapshot` 与 `awaitCommitted` 在迁移提交前等待，失败时返回固定且可重试的错误。`RequestSigner` 在进程进入 `READY` 后禁止切换身份上下文，不再重置全局 HTTP 管理器或重复初始化原生环境；发现上下文不一致时返回固定 `CONTEXT_SWITCH`。
+- 修复触屏首击被 `focusableInTouchMode=true` 吃掉的问题。`TvFocus.enableSingleTapActivation` 让未聚焦按钮或卡片在首击时聚焦并激活；拖动、多指和取消手势不误触，已聚焦控件保持系统单击一次，遥控方向键和输入框语义未变。
+- 全页面压缩无效留白并改造成可读的多列/多行布局：精选主推压缩到约 88dp、横栏卡片 80dp 宽；片库为响应式 6 至 7 列并合并体裁、排序和刷新工具栏；追剧最多 5 列紧凑横卡；历史改为紧凑日期头与约 64dp 记录行；详情封面改为 68×90dp、季卡单行横滚、选集 13 列；播放器选集最多 12 列并自动聚焦当前集，全部季最多 3 列。搜索保留三列紧凑网格及窄屏降列，排行保留三列十二部，底部快捷播放设置不变。
+
+## 已执行验证
+
+- JVM：最终代码串行执行 **43 个 suite、361 项**，0 failure、0 error、0 skipped。新增或更新的用例覆盖身份 readiness 策略、签名器单上下文、迁移并发、布局列数和发布工具合同。
+- 工具合同：`python -m unittest discover -s tools -p 'test_*.py'` 为 **59/59**。
+- 独立离线 Android 套件：MuMu Android 15 实例 0 上 **14 组 97/97**，全部 cleanup 通过，安装 APK 摘要与构建匹配；该离线包无网络权限、无产品 native 库且抑制真实启动。关键分组为 SearchAndFocus 17/17、CatalogRefresh 7/7、Rankings 6/6、HomeResume 4/4、HistoryStore 8/8、PlayerSeason 10/10、PlayerQuickSettings 7/7、SearchGrid 6/6、TouchActivation 8/8，其余账号、收藏与播放器控制组均通过。
+- Live QA（ARM64，真实匿名接口）：identity 1/1、signer 2/2、diagnostics 1/1、journey 1/1。Journey 实际完成搜索（10 条结果）、详情（204 集）、1080×1920 解码、底部快捷设置、画质切换至 720×1280 实际解码、倍速和历史保存。它验证真实接口和媒体链路，不等同于真实账号短信或云端写入。
+- 一加 PKR110 真机：正式 `1.3.20` 以原签名覆盖安装，账号、历史、追剧和设置保留，应用页面显示 `1.3.20`。人工检查精选、片库、排行、追剧、历史和详情：精选可见第二栏开头，片库约 7 列，排行加载 50 部，9 部追剧完整排成两行，历史首屏约 4 条，详情首屏可见 13 列两排选集。
+- 一加 PKR110 的隔离 QA 专项：CatalogRefresh 7/7、TvUi 3/3、TouchActivation 8/8、SeriesSeasons 1/1、SearchJourneyLive 1/1、PlayerSeason 10/10、PlayerQuickSettings 7/7、HistoryStore 8/8、FavoriteContract 6/6、确定性迁移竞态测试 1/1。新增 TouchActivation 已在真机验证未聚焦按钮与卡片首击、拖动/多指/取消不误触，以及已聚焦控件只触发一次。
+
+## 构建、签名与发布前检查
+
+- `:app:clean :app:assembleRelease :app:lintRelease` 通过；lint 为 **0 error、20 warning**，不声称 warning-free。
+- Release APK `hongguo-tv-1.3.20.apk` 为 **3,305,983 字节**，SHA-256 **`953c92dd972287524ecb3c5f46fedd8990dc06b74d6a3c328cd4c9bce201e030`**。
+- `apksigner` 验证 v2 签名有效且证书与原 TV 发布证书一致；`aapt` 确认包名 `cn.hongguo.tv`、`versionCode 36`、`versionName 1.3.20`、非 debuggable、含 ARM64 与 ARM32 原生代码；`publish.verify_apk_contents` 同时通过未注册设备标记、双 ABI 库与随包许可/来源声明校验。
+- 升级安装不要求卸载或清数据；实际发布资产、更新清单、校验和、源码标签与下载摘要由 `tools/verify-release.py` 另行验收。
+
+## 未覆盖边界
+
+本轮没有实体电视，也未在 ARM32 Android 运行时、真实短信/MFA、正式账号云端写入或所有厂商硬件解码器上验证。旧上游兼容路由仍可能返回空响应，但当前 V5 主路径已由本轮 Live Journey 验证；不能将离线 UI、QA 包或模拟器结果扩展为所有电视和所有上游状态均可用。
+
 # TV 1.3.19 当前播放接口、便携 V5 签名与设备身份迁移验收
 
 2026-12-16（Asia/Shanghai），版本目标 `1.3.19` / `versionCode 35`，继续使用正式包名 `cn.hongguo.tv` 与原发布签名配置。

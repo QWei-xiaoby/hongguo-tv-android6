@@ -6,6 +6,7 @@ import android.media.MediaPlayer;
 import android.test.InstrumentationTestCase;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.GridLayout;
 import android.widget.TextView;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -226,7 +227,10 @@ public class PlayerSeasonDeviceTest extends InstrumentationTestCase {
             assertEquals("已找到 1 季 · 刷新", ((TextView)field("seasonsView")).getText().toString());
             invoke("displaySeasonPicker", new Class<?>[0]);
             AlertDialog picker = (AlertDialog)field("seasonPicker");
-            assertEquals(1, picker.getListView().getCount());
+            GridLayout grid = (GridLayout) picker.getWindow().getDecorView()
+                    .findViewWithTag("player-season-grid");
+            assertNotNull(grid);
+            assertEquals(1, grid.getChildCount());
             assertTrue(contains(picker.getWindow().getDecorView(), "已找到 1 季 · 可刷新"));
             assertTrue(picker.getButton(AlertDialog.BUTTON_NEUTRAL).isEnabled());
             picker.dismiss(); return null;
@@ -319,10 +323,52 @@ public class PlayerSeasonDeviceTest extends InstrumentationTestCase {
             invoke("closeQuickSettings",new Class<?>[0]);
             set("seasonOverview",overview()); invoke("displaySeasonPicker",new Class<?>[0]);
             AlertDialog picker = (AlertDialog) field("seasonPicker");
-            assertEquals(0,picker.getListView().getCheckedItemPosition());
-            assertTrue(picker.getListView().getAdapter().getItem(0).toString().contains("正在播放"));
-            assertTrue(picker.getListView().getAdapter().getItem(1).toString().contains("5 集"));
+            View root = picker.getWindow().getDecorView();
+            View current = root.findViewWithTag("player-season:" + SOURCE);
+            View next = root.findViewWithTag("player-season:" + TARGET);
+            assertNotNull(current);
+            assertNotNull(next);
+            assertTrue(current.isSelected());
+            assertFalse(next.isSelected());
+            assertTrue(((TextView) current).getText().toString().contains("正在播放"));
+            assertTrue(((TextView) next).getText().toString().contains("5 集"));
             picker.dismiss(); return null;
+        });
+    }
+
+    public void testEpisodePickerUsesCompactGridAndFocusesCurrent() throws Exception {
+        main(() -> { invoke("showEpisodePicker", new Class<?>[0]); return null; });
+        long deadline = android.os.SystemClock.uptimeMillis() + 3000;
+        boolean ready = false;
+        while (android.os.SystemClock.uptimeMillis() < deadline) {
+            ready = main(() -> {
+                AlertDialog picker = (AlertDialog) field("episodePicker");
+                if (picker == null || !picker.isShowing()) return false;
+                GridLayout grid = (GridLayout) picker.getWindow().getDecorView()
+                        .findViewWithTag("player-episode-grid");
+                if (grid == null || grid.getChildCount() != 5) return false;
+                View current = grid.getChildAt(0);
+                return current != null && current.isSelected() && grid.findFocus() == current;
+            });
+            if (ready) break;
+            Thread.sleep(20);
+        }
+        assertTrue("Compact episode grid did not layout and focus the current episode", ready);
+        main(() -> {
+            AlertDialog picker = (AlertDialog) field("episodePicker");
+            View root = picker.getWindow().getDecorView();
+            GridLayout grid = (GridLayout) root.findViewWithTag("player-episode-grid");
+            assertNotNull(grid);
+            assertTrue("Episode grid must use 10-12 columns", grid.getColumnCount() >= 10
+                    && grid.getColumnCount() <= 12);
+            assertEquals(5, grid.getChildCount());
+            View current = root.findViewWithTag("player-episode:1");
+            View next = root.findViewWithTag("player-episode:2");
+            assertNotNull(current); assertNotNull(next);
+            assertTrue(current.isSelected()); assertFalse(next.isSelected());
+            assertEquals("当前集，第 1 集", current.getContentDescription().toString());
+            picker.dismiss();
+            return null;
         });
     }
 

@@ -22,8 +22,8 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.GridLayout;
 import android.widget.LinearLayout;
-import android.widget.ListView;
 import android.widget.TextView;
 import cn.hongguo.tv.cache.HistoryStore;
 import cn.hongguo.tv.cache.WatchRecord;
@@ -543,24 +543,57 @@ public final class SearchJourneyLiveDeviceTest extends InstrumentationTestCase {
         long deadline = SystemClock.elapsedRealtime() + 10000;
         while (SystemClock.elapsedRealtime() < deadline && !main(() -> {
             AlertDialog picker = (AlertDialog) playerField("episodePicker");
-            return picker != null && picker.isShowing() && picker.getListView() != null;
+            if (picker == null || !picker.isShowing()) return false;
+            GridLayout grid = (GridLayout) picker.getWindow().getDecorView()
+                    .findViewWithTag("player-episode-grid");
+            return grid != null && grid.getChildCount() == count && grid.findFocus() != null;
         })) Thread.sleep(50);
         assertTrue("Remote down did not open the production episode picker", main(() -> {
             AlertDialog picker = (AlertDialog) playerField("episodePicker");
             if (picker == null || !picker.isShowing()) return false;
-            ListView list = picker.getListView();
-            return list != null && list.getCount() == count && list.getCheckedItemPosition() == start;
+            GridLayout grid = (GridLayout) picker.getWindow().getDecorView()
+                    .findViewWithTag("player-episode-grid");
+            if (grid == null || grid.getChildCount() != count) return false;
+            View selected = grid.getChildAt(start);
+            return selected != null && selected.isSelected() && grid.findFocus() == selected;
         }));
-        int target = start + 1;
+        int columns = (int) main(() -> {
+            AlertDialog picker = (AlertDialog) playerField("episodePicker");
+            GridLayout grid = (GridLayout) picker.getWindow().getDecorView()
+                    .findViewWithTag("player-episode-grid");
+            return grid.getColumnCount();
+        });
+        int direction;
+        int target;
+        int column = start % columns;
+        if (column + 1 < columns && start + 1 < count) {
+            direction = KeyEvent.KEYCODE_DPAD_RIGHT;
+            target = start + 1;
+        } else if (start + columns < count) {
+            direction = KeyEvent.KEYCODE_DPAD_DOWN;
+            target = start + columns;
+        } else {
+            assertTrue("Episode picker fixture needs a reachable adjacent episode", start > 0);
+            direction = KeyEvent.KEYCODE_DPAD_LEFT;
+            target = start - 1;
+        }
         int navigationKeys = 0;
-        while (navigationKeys < 3 && main(() ->
-                ((AlertDialog) playerField("episodePicker")).getListView().getSelectedItemPosition()) != target) {
-            getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN);
+        while (navigationKeys < 3 && !main(() -> {
+            AlertDialog picker = (AlertDialog) playerField("episodePicker");
+            GridLayout grid = (GridLayout) picker.getWindow().getDecorView()
+                    .findViewWithTag("player-episode-grid");
+            return grid != null && grid.findFocus() == grid.getChildAt(target);
+        })) {
+            getInstrumentation().sendKeyDownUpSync(direction);
             getInstrumentation().waitForIdleSync();
             navigationKeys++;
         }
-        assertEquals("Remote navigation did not focus the next episode", target, (int) main(() ->
-                ((AlertDialog) playerField("episodePicker")).getListView().getSelectedItemPosition()));
+        assertEquals("Remote navigation did not focus the adjacent episode", target, (int) main(() -> {
+            AlertDialog picker = (AlertDialog) playerField("episodePicker");
+            GridLayout grid = (GridLayout) picker.getWindow().getDecorView()
+                    .findViewWithTag("player-episode-grid");
+            return grid.indexOfChild(grid.findFocus());
+        }));
         assertEquals("Navigation changed playback before confirm", start, (int) main(() -> playerField("index")));
         getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER);
         getInstrumentation().waitForIdleSync();
@@ -568,7 +601,6 @@ public final class SearchJourneyLiveDeviceTest extends InstrumentationTestCase {
         Bundle evidence = new Bundle();
         evidence.putBoolean("productionEpisodePickerOpened", true);
         evidence.putBoolean("pickerDismissedAfterRemoteConfirm", dismissed);
-        evidence.putInt("navigationDownKeys", navigationKeys);
         evidence.putInt("selectedEpisodeIndex", target);
         report("remote-episode-selection", dismissed, evidence);
         assertTrue("Remote confirm did not dismiss the episode picker", dismissed);

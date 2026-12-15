@@ -25,7 +25,8 @@ final class TvUi {
         TextView t=text(c,value,16,primary?BG:TEXT);t.setGravity(Gravity.CENTER);t.setPadding(dp(c,18),0,dp(c,18),0);t.setId(View.generateViewId());t.setFocusable(true);t.setClickable(true);t.setMinHeight(dp(c,44));
         t.setFocusableInTouchMode(true);
         t.setBackground(TvFocus.stateBg(c,12,primary?ACCENT:SURFACE,primary?0xFFFBE5BE:0xFF304159,primary?ACCENT:0xFF324259,0xFFFFE8BA));
-        t.setOnClickListener(v->action.run());t.setContentDescription(value);return t;
+        t.setOnClickListener(v->action.run());t.setContentDescription(value);
+        TvFocus.enableSingleTapActivation(t);return t;
     }
     static TextView tab(Context c,String value,boolean selected,Runnable action){
         TextView t=button(c,value,false,action);t.setSelected(selected);t.setTextColor(selected?ACCENT:DIM);

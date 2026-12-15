@@ -4,7 +4,9 @@ import android.content.Context;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.util.TypedValue;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 
@@ -76,6 +78,91 @@ final class TvFocus {
         // 不需要越界，理论上不会被裁。但父链若 clipToPadding=true，
         // elevation 阴影仍会被切，保持不裁剪。
         disableClipping(v);
+        enableSingleTapActivation(v);
+    }
+
+    /**
+     * In touch mode a focusableInTouchMode View consumes the first tap just to
+     * acquire focus. That is useful for remote focus behavior, but on a phone
+     * it makes every control look dead until a second tap. Let the normal
+     * down/focus path run, then activate the newly focused control once on up.
+     * Already-focused controls keep the standard click path untouched.
+     */
+    static void enableSingleTapActivation(final View view) {
+        if (view == null) return;
+        final int touchSlop = ViewConfiguration.get(view.getContext()).getScaledTouchSlop();
+        final float touchSlopSquared = (float) touchSlop * touchSlop;
+        view.setOnTouchListener(new View.OnTouchListener() {
+            private float downX;
+            private float downY;
+            private boolean activateOnUp;
+            private boolean firstTapGesture;
+
+            @Override public boolean onTouch(View v, MotionEvent event) {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = event.getRawX();
+                        downY = event.getRawY();
+                        activateOnUp = v.isEnabled() && v.isClickable()
+                                && v.isFocusableInTouchMode() && !v.isFocused()
+                                && event.getPointerCount() == 1;
+                        firstTapGesture = activateOnUp;
+                        return false;
+                    case MotionEvent.ACTION_POINTER_DOWN:
+                        if (activateOnUp) cancelPending(v);
+                        return false;
+                    case MotionEvent.ACTION_MOVE:
+                        if (activateOnUp && (event.getPointerCount() != 1
+                                || distanceSquared(event) > touchSlopSquared)) {
+                            cancelPending(v);
+                        }
+                        return false;
+                    case MotionEvent.ACTION_CANCEL:
+                        activateOnUp = false;
+                        firstTapGesture = false;
+                        return false;
+                    case MotionEvent.ACTION_UP:
+                        boolean activate = activateOnUp
+                                && event.getPointerCount() == 1
+                                && distanceSquared(event) <= touchSlopSquared
+                                && inside(v, event)
+                                && v.isEnabled() && v.isClickable();
+                        activateOnUp = false;
+                        boolean consume = firstTapGesture;
+                        firstTapGesture = false;
+                        if (activate) {
+                            if (!v.isFocused()) v.requestFocusFromTouch();
+                            v.setPressed(false);
+                            v.cancelLongPress();
+                            v.performClick();
+                        }
+                        // Once the bridge owned an unfocused first tap, keep
+                        // the matching up event from falling through to a
+                        // second click path.
+                        return consume;
+                    default:
+                        return false;
+                }
+            }
+
+            private float distanceSquared(MotionEvent event) {
+                float dx = event.getRawX() - downX;
+                float dy = event.getRawY() - downY;
+                return dx * dx + dy * dy;
+            }
+
+            private boolean inside(View v, MotionEvent event) {
+                float x = event.getX();
+                float y = event.getY();
+                return x >= 0 && y >= 0 && x <= v.getWidth() && y <= v.getHeight();
+            }
+
+            private void cancelPending(View v) {
+                activateOnUp = false;
+                v.setPressed(false);
+                v.cancelLongPress();
+            }
+        });
     }
 
     /**

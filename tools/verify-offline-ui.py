@@ -17,7 +17,7 @@ RUNNER = 'android.test.InstrumentationTestRunner'
 SUITES = ('ui.SearchAndFocus', 'ui.CatalogRefresh', 'ui.Rankings', 'ui.HomeResume',
           'cache.HistoryStore', 'account.FavoriteContract', 'ui.AccountRemote',
           'ui.AccountForm', 'ui.AccountQrUi', 'ui.PlayerControls', 'ui.PlayerSeason',
-          'ui.SearchGrid', 'ui.PlayerQuickSettings')
+          'ui.SearchGrid', 'ui.PlayerQuickSettings', 'ui.TouchActivation')
 
 
 def require(condition, message):

@@ -41,7 +41,8 @@ public final class DeviceIdentity {
     public static String[] load(Context context) {
         begin(context);
         Published value = published;
-        if (value == null) throw new IllegalStateException("设备身份尚未就绪，请稍后重试");
+        if (value == null || !value.migrated)
+            throw new IllegalStateException("设备身份尚未就绪，请稍后重试");
         return value.tuple.clone();
     }
 
@@ -50,37 +51,12 @@ public final class DeviceIdentity {
         return awaitSnapshot(context).tuple();
     }
 
-    /** One publication read binds the tuple and migration flag for a whole request. */
+    /**
+     * Legacy snapshots are migration state only and never escape to callers.
+     * All request paths use the same committed-only boundary as search/playback.
+     */
     public static Snapshot awaitSnapshot(Context context) throws IOException {
-        begin(context);
-        Published value = published;
-        if (value != null && value.migrated) return new Snapshot(value.tuple, value.migrated);
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            // Never hand a legacy soft-blocked tuple to a main-thread caller.
-            return committedOrThrow(value == null ? null : value.tuple, false,
-                    value == null ? diagnostic : "MAIN_THREAD");
-        }
-        if (value != null) return new Snapshot(value.tuple, value.migrated);
-        FutureTask<Void> task = attempt;
-        if (task == null) throw unavailable(diagnostic);
-        try { task.get(35, TimeUnit.SECONDS); }
-        catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-            throw interrupted("设备身份等待已取消");
-        }
-        catch (ExecutionException error) {
-            value = published;
-            if (value == null) throw unavailable("INITIALIZE");
-            return new Snapshot(value.tuple, value.migrated);
-        }
-        catch (TimeoutException error) {
-            value = published;
-            if (value == null) throw unavailable("PENDING");
-            return new Snapshot(value.tuple, value.migrated);
-        }
-        value = published;
-        if (value == null) throw unavailable(diagnostic);
-        return new Snapshot(value.tuple, value.migrated);
+        return awaitCommitted(context);
     }
 
     /**
@@ -160,12 +136,10 @@ public final class DeviceIdentity {
                 sessionCold = sameLegacy && session(legacy[4]) ? legacy[4] : initial.coldSessionId();
                 if (initial.phase() == DeviceIdentityMigration.Phase.COMMITTED
                         && initial.registryRevision() == DeviceIdentityMigration.REGISTRY_REVISION) {
-                    publish(initial.active(), initial.seed(), sessionNormal, sessionCold, true);
+                    publish(initial.active(), initial.seed(), sessionNormal, sessionCold);
                     diagnostic = "READY";
                     return;
                 }
-                if (initial.active() != null)
-                    publish(initial.active(), initial.seed(), sessionNormal, sessionCold, false);
                 if (initial.registryRevision() != DeviceIdentityMigration.REGISTRY_REVISION)
                     diagnostic = "MIGRATING";
             }
@@ -181,10 +155,6 @@ public final class DeviceIdentity {
                 @Override public DeviceIdentityMigration.Snapshot load() throws IOException { return files.load(); }
                 @Override public void save(DeviceIdentityMigration.Snapshot state) throws IOException {
                     files.save(state);
-                    // Only the durable old tuple is exposed before validation.
-                    if (state.phase() != DeviceIdentityMigration.Phase.COMMITTED && state.active() != null)
-                        publish(state.active(), state.seed(),
-                                state.normalSessionId(), state.coldSessionId(), false);
                 }
             };
             // JSON registration is independent of local native codec libraries;
@@ -200,7 +170,7 @@ public final class DeviceIdentity {
             if (committed == null || committed.phase() != DeviceIdentityMigration.Phase.COMMITTED)
                 throw unavailable("COMMIT");
             publish(committed.active(), committed.seed(),
-                    committed.normalSessionId(), committed.coldSessionId(), true);
+                    committed.normalSessionId(), committed.coldSessionId());
             diagnostic = "READY";
         } catch (DeviceIdentityMigration.MigrationException error) {
             diagnostic = (published == null ? "PENDING_" : "LEGACY_")
@@ -224,11 +194,12 @@ public final class DeviceIdentity {
         };
     }
 
+    /** Only called after revision/validation committed; legacy tuples stay on disk. */
     private static void publish(DeviceIdentityMigration.Identity identity, DeviceIdentityMigration.Seed seed,
-                                String normalSessionId, String coldSessionId, boolean migrated) {
+                                String normalSessionId, String coldSessionId) {
         String normal = session(normalSessionId) ? normalSessionId : seed.installationId() + "#1";
         String cold = session(coldSessionId) ? coldSessionId : seed.requestId();
-        published = new Published(new String[]{identity.deviceId(), identity.installId(), identity.cdid(), normal, cold}, migrated);
+        published = new Published(new String[]{identity.deviceId(), identity.installId(), identity.cdid(), normal, cold}, true);
     }
 
     private static String[] legacy(SharedPreferences preferences) {
