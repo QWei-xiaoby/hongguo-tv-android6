@@ -10,7 +10,7 @@
 
 **1.3.19：当前播放接口、便携 V5 签名与身份迁移**
 
-播放模型优先使用当前可用的 V5 原始 JSON 多模型接口，批量 player bucket、单视频模型和 `video_tab` 已签名接口继续作为兼容回退；所有路径只接受当前请求的精确视频 ID，签名结果在发送前校验 URL、查询顺序、时间戳、摘要与安全头。本机设备身份按安装执行一次性 revision 1→2 平滑迁移，每安装仅执行一次；提交成功后覆盖及跨版本更新复用同一记录。新增/接入便携 V5 播放签名组件；该组件包含按 GPL-3.0-only 处理的 THL portable 参考实现衍生代码，来源、对应源码和完整许可文本见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [LICENSES/GPL-3.0-only.txt](LICENSES/GPL-3.0-only.txt)。
+播放模型优先使用当前可用的 V5 原始 JSON 多模型接口，批量 player bucket、单视频模型和 `video_tab` 已签名接口继续作为兼容回退；所有路径只接受当前请求的精确视频 ID，签名结果在发送前校验 URL、查询顺序、时间戳、摘要与安全头。本机设备身份按安装执行一次性 revision 1→2 平滑迁移，每安装仅执行一次；提交成功后覆盖及跨版本更新复用同一记录。第三方组件许可与来源见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [LICENSES/](LICENSES/)。
 
 **1.3.18：多列找剧，底部快捷设置**
 
@@ -105,9 +105,7 @@ python -m unittest discover -s tools -p test_publish.py
 
 ## 许可、来源与兼容性说明
 
-新增/接入便携 V5 播放签名组件；该组件包含按 GPL-3.0-only 处理的 THL portable 参考实现衍生代码，来源、对应源码与完整许可文本见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 和 [LICENSES/GPL-3.0-only.txt](LICENSES/GPL-3.0-only.txt)。
-
-兼容性验证参考了第三方客户端 `yangbin1322/hongguo-player` 的公开行为；该仓库未声明 LICENSE，且只发布安装包、不含源代码。本项目未复制、修改或随包分发其代码、二进制、图标或其它资源。行为对照文件：`hongguo-v1.2.37-windows-amd64.exe`（Windows x64，33,005,056 字节，SHA-256 `1b139ffd28b34c71574721db0539a71e956bc9867f71faa00ac8b323fecc0297`），仅用于公开行为与协议兼容性验证，不随本项目分发。
+第三方组件许可与来源见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [LICENSES/](LICENSES/)。
 
 ## 发布
 

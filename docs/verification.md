@@ -39,8 +39,8 @@
 - V5 播放签名与接口：`PlaybackV5Test`、`PortableV5SignerGoldenTest`、`PortableV5SignerTest`、`Sm3Test` 等覆盖固定向量、canonical 查询、时间戳、摘要、安全头和篡改结果拒绝；V5 主路径之后保留 player bucket、单视频与 `video_tab` 已签名兼容路由，登录失效、风控、取消和身份未就绪立即终止，最终全失败时保留真实错误。
 - 设备身份迁移：`DeviceIdentityMigrationFileStoreTest` 与 `DeviceRegistrationTest` 等覆盖 revision 1→2 一次性迁移、每安装独立注册、候选恢复不重复注册、失败/中断恢复、跨进程锁与文件双副本恢复；注册改为已验证 JSON profile，不依赖旧本地编码组件，不携带账号 session 材料。
 - 搜索迁移窗口：`PlaybackV5Test` 覆盖搜索、季发现/季查询、详情核对与全部播放回退共用一个已提交身份快照；未提交时在手机接口、官网备用和签名器前终止，普通详情读取可继续使用 active 身份。
-- 既有修复与兼容性对照：搜索网格/快捷播放设置/下一集预热与 EOS 恢复的既有设备/JVM 验收保留在下方历史记录；参考项目 `yangbin1322/hongguo-player` 仅作公开行为与兼容性对照，本地 v1.2.37 EXE SHA-256 为 `1b139ffd28b34c71574721db0539a71e956bc9867f71faa00ac8b323fecc0297`，未复制或随包分发其代码、二进制或资源。
-- 许可与来源：V5 组件按 GPL-3.0-only 衍生代码记录；仓库已有 `THIRD_PARTY_NOTICES.md` 与 `LICENSES/GPL-3.0-only.txt`。
+- 既有修复回归：搜索网格、快捷播放设置、下一集预热与 EOS 恢复的既有设备/JVM 验收保留在下方历史记录。
+- 许可与来源：第三方组件许可与来源见 `THIRD_PARTY_NOTICES.md` 与 `LICENSES/`。
 
 ## 隔离 Android 设备验收
 

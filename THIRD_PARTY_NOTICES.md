@@ -33,7 +33,3 @@
 - **`libhongguo_signer.so`**：与 PC 运行时中的官方国内 SDK 原生库同字节（ARM64 对应 `libmetasec_ml.so`），属于上游专有组件，再分发许可尚未核实；摘要校验只用于完整性验证，不构成许可授予。
 - **`libEncryptor.so`**：与 PC 注册编码器组件同字节（ARM64 对应官方 7.4.7.32 APK 的独立成员）；属于上游专有组件，再分发许可尚未核实。其余 ABI 的来源与许可仍需发布前核对。
 - **`libc++_shared.so`**：随 64 位 ARM 包提供的 Android NDK C++ 运行时库；当前仓库尚未记录生成它的 NDK 版本及完整随附通知，发布前需要补齐。
-
-## 参考项目（仅行为与兼容性对照，未随包分发）
-
-`yangbin1322/hongguo-player`（https://github.com/yangbin1322/hongguo-player ）是公开仓库，但未声明 LICENSE，且 README 说明仅发布安装包、不包含源代码。本项目仅对照其公开行为与协议兼容性进行验证；未复制、修改或随包分发其代码、二进制、图标或其它资源。作为对照的本地 Windows x64 `v1.2.37` 文件为 `hongguo-v1.2.37-windows-amd64.exe`，33,005,056 字节，SHA-256 `1b139ffd28b34c71574721db0539a71e956bc9867f71faa00ac8b323fecc0297`。此处提及不构成对该第三方软件的再分发或再许可。
