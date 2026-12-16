@@ -109,11 +109,9 @@ class LocalReleaseTest(unittest.TestCase):
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
         self.apk = self.root / 'hongguo-tv-1.1.3.APK'
-        self.notice_bytes = (ROOT / 'THIRD_PARTY_NOTICES.md').read_bytes()
         self.gpl_bytes = (ROOT / 'LICENSES/GPL-3.0-only.txt').read_bytes()
         self.members = {
             self.marker_path: self.marker,
-            'assets/licenses/THIRD_PARTY_NOTICES.txt': self.notice_bytes,
             'assets/licenses/GPL-3.0-only.txt': self.gpl_bytes,
         }
         for abi, bits, machine in zip(self.abis, (2, 1), (183, 40)):
@@ -124,7 +122,6 @@ class LocalReleaseTest(unittest.TestCase):
                 self.members[f'lib/{abi}/libc++_shared.so'] = header
         (self.root / 'docs').mkdir()
         (self.root / 'docs/release-notes.md').write_text('红果客厅 TV 1.1.3 · 测试\n', encoding='utf-8')
-        (self.root / 'THIRD_PARTY_NOTICES.md').write_bytes(self.notice_bytes)
         (self.root / 'LICENSES').mkdir()
         (self.root / 'LICENSES/GPL-3.0-only.txt').write_bytes(self.gpl_bytes)
         self.mock(publish, 'ROOT', self.root)
@@ -226,7 +223,7 @@ class LocalReleaseTest(unittest.TestCase):
                 self.rejected('摘要')
 
     def test_apk_license_assets_must_match_repository_root_copies(self):
-        (self.root / 'THIRD_PARTY_NOTICES.md').write_bytes(self.notice_bytes + b'changed')
+        (self.root / 'LICENSES/GPL-3.0-only.txt').write_bytes(self.gpl_bytes + b'changed')
         self.rejected('摘要')
 
     def test_digest_filename_source_and_signature_are_checked_before_credentials(self):

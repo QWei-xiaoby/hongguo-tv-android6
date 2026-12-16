@@ -48,9 +48,9 @@ public class RankingsDeviceTest extends InstrumentationTestCase {
         waitFor("默认系列剧推荐榜未显示", () -> title().contains("series/recommend"));
     }
 
-    public void testDenseGridShowsTwelveAndRemoteReachesAllFifty() {
-        open(50);
-        waitFor("榜单卡片没有完成测量", () -> main(() -> results().getChildCount() == 50
+    public void testDenseGridShowsTwelveAndRemoteReachesAllNinetyNine() {
+        open(99);
+        waitFor("榜单卡片没有完成测量", () -> main(() -> results().getChildCount() == 99
                 && results().getChildAt(0).getHeight() > 0));
         reportViewport();
         waitFor("首屏没有完整显示 12 部作品", () -> main(() -> {
@@ -62,8 +62,13 @@ public class RankingsDeviceTest extends InstrumentationTestCase {
             }
             return visible >= 12;
         }));
-        assertEquals(50, (int) main(() -> results().getChildCount()));
+        assertEquals(99, (int) main(() -> results().getChildCount()));
         assertTrue("长标题卡片的文字被裁切", main(() -> textFits(results().getChildAt(0))));
+        assertTrue("片单卡片没有展示真实热度、点赞和收藏数据", main(() -> {
+            View metric = results().getChildAt(0).findViewWithTag("rank-metrics:9913377000000000081");
+            return metric instanceof TextView && ((TextView) metric).getText().toString().contains("387.2万点赞")
+                    && ((TextView) metric).getText().toString().contains("566.9万收藏");
+        }));
         main(() -> results().getChildAt(0).requestFocus());
         getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT);
         waitFor("右键未到第二名", () -> main(() -> rankings.getCurrentFocus() == results().getChildAt(1)));
@@ -72,15 +77,15 @@ public class RankingsDeviceTest extends InstrumentationTestCase {
         getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP);
         waitFor("上键未返回第二名", () -> main(() -> rankings.getCurrentFocus() == results().getChildAt(1)));
         getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT);
-        for (int i = 0; i < 16; i++) getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN);
-        waitFor("未能滚动到最后一排的第 50 名", () -> main(() -> {
-            View last=results().getChildAt(49);Rect bounds=new Rect();
+        for (int i = 0; i < 32; i++) getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN);
+        waitFor("未能滚动到最后一排的第 99 名", () -> main(() -> {
+            View last=results().getChildAt(98);Rect bounds=new Rect();
             return rankings.getCurrentFocus()==last && last.getGlobalVisibleRect(bounds)
                     && bounds.height()==last.getHeight();
         }));
         getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN);
-        assertTrue(main(() -> rankings.getCurrentFocus() == results().getChildAt(49)));
-        for (int i = 0; i < 16; i++) getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP);
+        assertTrue(main(() -> rankings.getCurrentFocus() == results().getChildAt(98)));
+        for (int i = 0; i < 32; i++) getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP);
         getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP);
         waitFor("首排向上没有回到榜单选择", () -> focusIs("rank-board:recommend"));
         getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP);
@@ -153,6 +158,15 @@ public class RankingsDeviceTest extends InstrumentationTestCase {
         click("rank-category:comic");
         waitFor("漫剧榜未保留", () -> title().contains("comic/new"));
         assertNotNull(view("rank-board:hot"));
+        assertNotNull(view("rank-board:subscribe"));
+        assertNotNull(view("rank-board:hot_search"));
+        click("rank-category:short_play");
+        waitFor("真人剧榜未切换", () -> title().contains("short_play/new"));
+        assertNotNull(view("rank-board:must_watch"));
+        assertNotNull(view("rank-board:followed"));
+        click("rank-board:followed");
+        waitFor("收藏榜未请求", () -> title().contains("short_play/followed"));
+        assertTrue(rankings.requests.contains("short_play/followed"));
     }
 
     public void testLateBoardResultCannotReplaceNewSelection() throws Exception {

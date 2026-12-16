@@ -46,7 +46,7 @@ public final class RankingsFixtureActivity extends RankingsActivity {
 
     private List<Api.Series> result(String title) {
         java.util.ArrayList<Api.Series> result = new java.util.ArrayList<>();
-        int count = Math.max(1, Math.min(50, getIntent().getIntExtra("fixture_count", 1)));
+        int count = Math.max(1, Math.min(99, getIntent().getIntExtra("fixture_count", 1)));
         for (int i = 0; i < count; i++) {
         Api.Series series = new Api.Series();
         series.seriesId = new java.math.BigInteger("9913377000000000081").add(java.math.BigInteger.valueOf(i)).toString();
@@ -55,6 +55,15 @@ public final class RankingsFixtureActivity extends RankingsActivity {
         series.rank = i + 1;
         series.category = "漫剧 · 更新至第11季 · 玄幻";
         series.hot = "983万推荐";
+        series.recommendText = "983万推荐";
+        series.heatText = "4373万热度";
+        series.likeText = "387.2万点赞";
+        series.favoriteText = "566.9万收藏";
+        series.score = "8.8";
+        series.actors.add("方洛");
+        series.actors.add("楚涵雅");
+        series.tags.add("玄幻");
+        series.tags.add("逆袭");
         result.add(series);
         }
         return result;

@@ -17,7 +17,6 @@ REPO="dddmiku/hongguo-tv"
 API="https://api.github.com/repos/"+REPO
 DEVICE_MARKER = "assets/device.json"
 LICENSE_ASSETS = {
-    "assets/licenses/THIRD_PARTY_NOTICES.txt": Path("THIRD_PARTY_NOTICES.md"),
     "assets/licenses/GPL-3.0-only.txt": Path("LICENSES/GPL-3.0-only.txt"),
 }
 # (ELF class, ARM machine ID). Only the 64-bit build loads libc++_shared.

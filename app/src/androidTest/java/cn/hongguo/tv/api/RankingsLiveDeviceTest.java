@@ -1,6 +1,7 @@
 package cn.hongguo.tv.api;
 
 import android.test.InstrumentationTestCase;
+import android.app.Activity;
 import android.content.Intent;
 import android.graphics.Rect;
 import android.view.KeyEvent;
@@ -17,6 +18,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Guest-only live API checks, including the series entry's playable episode metadata. */
@@ -39,8 +41,21 @@ public class RankingsLiveDeviceTest extends InstrumentationTestCase {
         JSONObject data = detail.optJSONObject("data");
         JSONObject entry = data == null ? null : data.optJSONObject(first.seriesId);
         assertNotNull("系列入口无法加载真实剧集", entry);
-        assertNotNull("系列入口没有剧集元数据", entry.optJSONObject("video_data"));
+        JSONObject videoData = entry.optJSONObject("video_data");
+        assertNotNull("系列入口没有剧集元数据", videoData);
         assertTrue("系列入口可播放集列表为空", Api.parseEpisodes(detail, first.seriesId).length() > 0);
+        Api.Series.applyDetailMetadata(first, videoData);
+        if (videoData.optLong("series_play_cnt", 0) > 0)
+            assertEquals(videoData.optLong("series_play_cnt"), first.heatCount);
+        if (videoData.optLong("followed_cnt", 0) > 0)
+            assertEquals(videoData.optLong("followed_cnt"), first.followCount);
+        JSONArray celebrities = videoData.optJSONArray("celebrities");
+        if (celebrities != null && celebrities.length() > 0)
+            assertFalse("详情未解析真实演员", first.cast.isEmpty());
+        if (!videoData.optString("category_schema", "").isEmpty())
+            assertFalse("详情未解析真实标签", first.tags.isEmpty());
+        Api.SeriesSupplement extra = api.seriesSupplement(first.seriesId, 6000);
+        assertFalse("评分与主创补充接口没有返回有效数据", extra.isEmpty());
     }
 
     public void testNewSeasonBoardReturnsOfficialSeasonDescriptions() throws Exception {
@@ -51,9 +66,48 @@ public class RankingsLiveDeviceTest extends InstrumentationTestCase {
 
     public void testExistingComicRecommendationStillWorks() throws Exception {
         verify("comic", "recommend");
+        assertFalse("漫剧推荐榜缺少官方分类面板", api.rankPanel("comic", "recommend").isEmpty());
+        List<Api.Series> filtered = api.rank("comic", "hot", 10, "gender_female", "");
+        assertEquals("女频分类榜不足10项", 10, filtered.size());
+        for (int i = 0; i < filtered.size(); i++) assertEquals(i + 1, filtered.get(i).rank);
     }
 
-    public void testActualRankingsScreenLoadsAvailableTopFiftyAndOpensPlayableEpisodes() throws Exception {
+    public void testRealPanelMenuOpensForComicHotBoard() throws Exception {
+        RankingsLiveFixtureActivity activity = (RankingsLiveFixtureActivity) getInstrumentation().startActivitySync(
+                new Intent(getInstrumentation().getTargetContext(), RankingsLiveFixtureActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+        try {
+            Field resultField = RankingsActivity.class.getDeclaredField("results");
+            resultField.setAccessible(true);
+            Field statusField = RankingsActivity.class.getDeclaredField("status");
+            statusField.setAccessible(true);
+            waitFor("系列榜未加载", () -> activity.returned != null
+                    && main(() -> ((ViewGroup) get(resultField, activity)).getChildCount() > 0));
+            click(activity, "rank-category:comic");
+            waitFor("漫剧分类未显示热播榜", () -> main(() -> activity.getWindow().getDecorView()
+                    .findViewWithTag("rank-board:hot") != null));
+            click(activity, "rank-board:hot");
+            waitFor("漫剧热播榜未加载", () -> main(() -> {
+                android.widget.TextView status = (android.widget.TextView) get(statusField, activity);
+                return activity.returned != null && status.getText().toString().contains("热播榜")
+                        && !status.getText().toString().contains("正在加载");
+            }));
+            waitFor("分类入口没有显示", () -> main(() -> {
+                View filter = activity.getWindow().getDecorView().findViewWithTag("rank-filter");
+                return filter != null && filter.isShown();
+            }));
+            click(activity, "rank-filter");
+            waitFor("分类菜单没有打开", () -> accessible("女频") || accessible("男频"));
+            getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            waitFor("关闭分类菜单后未回到榜单", activity::hasWindowFocus);
+        } finally {
+            if (!activity.hasWindowFocus()) getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            main(() -> { activity.finish(); return null; });
+            getInstrumentation().waitForIdleSync();
+        }
+    }
+
+    public void testActualRankingsScreenLoadsAvailableTopNinetyNineAndOpensPlayableEpisodes() throws Exception {
         RankingsLiveFixtureActivity activity = (RankingsLiveFixtureActivity) getInstrumentation().startActivitySync(
                 new Intent(getInstrumentation().getTargetContext(), RankingsLiveFixtureActivity.class)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
@@ -63,7 +117,7 @@ public class RankingsLiveDeviceTest extends InstrumentationTestCase {
             ViewGroup results = (ViewGroup) property.get(activity);
             waitFor("真实排行榜请求未结束", () -> activity.returned != null && main(() -> results.getChildCount() > 0));
             List<Api.Series> expected = activity.returned;
-            assertTrue("真实榜单没有可用条目", expected.size() > 0 && expected.size() <= 50);
+            assertTrue("真实榜单没有可用条目或超过 99", expected.size() > 0 && expected.size() <= 99);
             Field statusProperty = RankingsActivity.class.getDeclaredField("status");
             statusProperty.setAccessible(true);
             android.widget.TextView statusView = (android.widget.TextView) statusProperty.get(activity);
@@ -113,6 +167,8 @@ public class RankingsLiveDeviceTest extends InstrumentationTestCase {
                 try { return !root.findAccessibilityNodeInfosByText("播放第 1 集").isEmpty(); }
                 finally { root.recycle(); }
             });
+            waitFor("详情没有展示真实热度与收藏统计", () -> accessible("红果热度值"));
+            waitFor("详情没有加载真实评分或主创信息", () -> accessible("主演") || accessible("出品方"));
             getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
             waitFor("关闭详情后未回到排行榜", activity::hasWindowFocus);
             assertTrue(main(() -> activity.getCurrentFocus() == results.getChildAt(0)));
@@ -136,6 +192,27 @@ public class RankingsLiveDeviceTest extends InstrumentationTestCase {
             Thread.sleep(50);
         }
         fail(message);
+    }
+
+    private boolean accessible(String text) {
+        AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
+        if (root == null) return false;
+        try { return !root.findAccessibilityNodeInfosByText(text).isEmpty(); }
+        finally { root.recycle(); }
+    }
+
+    private Object get(Field field, Object target) {
+        try { return field.get(target); }
+        catch (IllegalAccessException error) { throw new AssertionError(error); }
+    }
+
+    private void click(Activity activity, String tag) {
+        assertTrue("控件不可操作：" + tag, main(() -> {
+            View target = activity.getWindow().getDecorView().findViewWithTag(tag);
+            if (target == null) return false;
+            target.requestFocus();
+            return target.performClick();
+        }));
     }
 
     private List<Api.Series> verify(String category, String board) throws Exception {

@@ -10,6 +10,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 import java.lang.reflect.Field;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import cn.hongguo.tv.api.Api;
@@ -30,6 +31,28 @@ public class SeriesSeasonsDeviceTest extends InstrumentationTestCase {
     private boolean contains(View view,String text){if(view instanceof TextView&&((TextView)view).getText().toString().contains(text))return true;if(view instanceof ViewGroup){ViewGroup group=(ViewGroup)view;for(int i=0;i<group.getChildCount();i++)if(contains(group.getChildAt(i),text))return true;}return false;}
     @Override protected void setUp()throws Exception{super.setUp();QaAccountFixture.requireAnonymous(getInstrumentation().getTargetContext());}
     @Override protected void tearDown()throws Exception{main(()->{if(sheet!=null)((AlertDialog)field("dialog")).dismiss();if(activity!=null)activity.finish();return null;});super.tearDown();}
+
+    public void testUpcomingBoardDetailStaysOpenWithoutPlayableEpisodes() throws Exception {
+        Api api = new Api(getInstrumentation().getTargetContext());
+        List<Api.Series> rows = api.rank("short_play", "subscribe", 1);
+        if (rows.isEmpty()) rows = api.rank("ai_series", "subscribe", 1);
+        assertFalse("预约榜没有可验证的作品", rows.isEmpty());
+        Api.Series target = rows.get(0);
+        Intent intent = new Intent(getInstrumentation().getTargetContext(), MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        activity = (MainActivity) getInstrumentation().startActivitySync(intent);
+        sheet = main(() -> SeriesDialog.show(activity, target, LibraryRepository.get(activity)));
+        waitFor("预约作品详情没有打开", () -> tag("detail-first") != null, 30000);
+        waitFor("预约作品详情仍在加载", () -> !((TextView) field("status")).getText().toString().contains("正在加载"), 30000);
+        assertFalse("无可播放剧集时播放按钮仍可点击", main(() -> tag("detail-first").isEnabled()));
+        assertEquals("无可播放剧集却伪造了选集", 0, ((org.json.JSONArray) field("episodes")).length());
+        assertNull("预约成功空列表不应显示加载失败重试", main(() -> tag("detail-episodes-retry")));
+        assertTrue("预约成功空列表被误报为加载失败", main(() -> {
+            String text = ((TextView) field("status")).getText().toString();
+            return text.contains("暂无可播放") && !text.contains("加载失败");
+        }));
+        assertTrue("预约作品基础信息未展示", main(() -> contains((View) field("body"), target.title)));
+    }
 
     public void testOfficialSeasonCountsAndRemoteDetailSelection()throws Exception{
         Api api=new Api(getInstrumentation().getTargetContext());SeasonRepository.Overview result=new SeasonRepository(api).overview(FIRST);

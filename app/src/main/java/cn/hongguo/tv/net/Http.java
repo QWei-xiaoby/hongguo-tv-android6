@@ -84,6 +84,11 @@ public final class Http {
         return request("GET", url, headers, null, signer);
     }
 
+    public static Response get(String url, Map<String, String> headers, Signer signer,
+                               int connectTimeout, int readTimeout) throws IOException {
+        return request("GET", url, headers, null, signer, connectTimeout, readTimeout);
+    }
+
     public static Response post(String url, Map<String, String> headers, byte[] body,
                                 Signer signer) throws IOException {
         return request("POST", url, headers, body, signer);
@@ -91,6 +96,12 @@ public final class Http {
 
     private static Response request(String method, String url, Map<String, String> baseHeaders,
                                     byte[] body, Signer signer) throws IOException {
+        return request(method, url, baseHeaders, body, signer, CONNECT_TIMEOUT, READ_TIMEOUT);
+    }
+
+    private static Response request(String method, String url, Map<String, String> baseHeaders,
+                                    byte[] body, Signer signer,
+                                    int connectTimeout, int readTimeout) throws IOException {
         Map<String, String> headers = new LinkedHashMap<>(baseHeaders);
         if (body != null) headers.put("x-ss-stub", cn.hongguo.tv.account.ContentBody.digest(body));
         if (signer != null) {
@@ -103,8 +114,8 @@ public final class Http {
             if (conn instanceof HttpsURLConnection) {
                 ((HttpsURLConnection) conn).setSSLSocketFactory(factory());
             }
-            conn.setConnectTimeout(CONNECT_TIMEOUT);
-            conn.setReadTimeout(READ_TIMEOUT);
+            conn.setConnectTimeout(connectTimeout);
+            conn.setReadTimeout(readTimeout);
             conn.setUseCaches(false);
             // 不跟随跳转：CDN 的 302 带时效 token，跟随会丢失 Range 语义。
             conn.setInstanceFollowRedirects(false);

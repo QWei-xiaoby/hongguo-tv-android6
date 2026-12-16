@@ -1,3 +1,24 @@
+# TV 1.3.23 完整官方榜单、详情资料与预约剧修复验收
+
+2026-12-17（Asia/Shanghai），版本 `1.3.23` / `versionCode 39`。正式包名仍为 `cn.hongguo.tv`，沿用原发布签名，同时包含 ARM64 与 ARM32 依赖。
+
+## 已执行验证
+
+- JVM：`:app:testDebugUnitTest --rerun-tasks` 为 **45 suites / 383 tests，0 failure / 0 error**；Python 工具测试 **59/59** 通过。
+- Release 构建：`:app:assembleRelease :app:lintRelease` 成功，lint **0 error / 20 warning**。
+- MuMu Android 15 独立匿名 QA 包：
+  - `api.RankingsLiveDeviceTest` **5/5** 通过；真实 99 条渲染、详情真实评分与主创、漫剧分类筛选与菜单打开通过。
+  - `api.RankMatrixDeviceTest` **1/1** 通过：21 个官方榜单组合全部成功；漫剧/真人/AI 预约榜按真实库存波动验收（本次 96/98/97，阈值 90），其余按真实末页阈值。
+  - `ui.SeriesSeasonsDeviceTest` **2/2** 通过：两季详情、预约无剧集作品详情及“暂无可播放剧集”成功态通过。
+- 修复后定向离线 UI：`ui.Rankings` **6/6**、`ui.HomeResume` **4/4** 通过。全量 15 组离线 UI 在本轮修复前跑过 100/100，修复后未重复整套（无关 `ui.SearchAndFocus` 首轮末段超时）；不把定向结果当作整套复跑。
+- 接口与规则：四类共 21 个官方榜单直接走 `cell/change/v`，榜单分类与历史背景参数随分页保留；99 深度、去重、末页、0 分不显示、标签过滤、直返详情兼容、详情加载失败重试与预约详情禁用播放均有 JVM 回归覆盖。
+
+## 打包与边界
+
+- Release APK `app/build/outputs/apk/release/hongguo-tv-1.3.23.apk` 为 **3,314,258 字节**，SHA-256 **`bf29c0d314fa3061967737f282d131a677a9d2e55c057bdf4633309d09ffebae`**；`tools/publish.py verify_candidate` 通过，包名/versionCode 39/versionName 1.3.23/原签名/非 debuggable 与双 ABI 校验通过。
+- APK 内仅保留 `assets/licenses/GPL-3.0-only.txt`，不含已移除的 `THIRD_PARTY_NOTICES` 与旧非开源客户端引用；`assets/device.json` 保持未注册初始标记。
+- 未做实体电视与 ARM32 Android 运行时验证；MuMu 为 Android 15 ARM64/Houdini。真实账号云端写入未执行。
+
 # TV 1.3.22 播放期间媒体状态与 Android TV 待机识别验收
 
 2026-12-16（Asia/Shanghai），版本 `1.3.22` / `versionCode 38`。正式包名仍为 `cn.hongguo.tv`，沿用原发布签名，并同时包含 ARM64 与 ARM32 依赖。
@@ -93,7 +114,7 @@
 
 ## 许可、打包与边界
 
-- V5 Java 源文件已补充 GPL-3.0-only SPDX 头；APK 内 `assets/licenses/THIRD_PARTY_NOTICES.txt` 与 `assets/licenses/GPL-3.0-only.txt` 与仓库根文件逐字节一致，`tools/publish.py` 会在发布预检中校验。
+- V5 Java 源文件已补充 GPL-3.0-only SPDX 头；APK 内 `assets/licenses/GPL-3.0-only.txt` 与仓库根文件逐字节一致，`tools/publish.py` 会在发布预检中校验。
 - 最终 Release APK `hongguo-tv-1.3.19.apk` 为 **3,302,183 字节**，SHA-256 **`d5862480d0bfa7f0d3af7ada6a85068e2f67f76e4c5ac436ec4625122e8905ca`**；`verify_apk_contents` 通过。正式包继续使用原包名、versionCode 35、非 debuggable 与原签名证书。
 - 未操作实体电视和已连接实体手机；ARM32 Android 运行时、真实账号短信/MFA、云端写入、所有电视硬件解码器与正式 Release 包整机 Journey 未在本轮覆盖。
 

@@ -18,13 +18,9 @@ plugins {
     id 'com.android.application'
 }
 
-// 把仓库根的第三方声明与 GPL 全文作为生成 assets 注入每个非 offlineUi 变体。
+// 把仓库根的 GPL 全文作为生成 assets 注入每个非 offlineUi 变体。
 // offlineUi 刻意清空 assets.srcDirs，因此不向它注入任何 assets。
 abstract class PrepareLicenseAssets extends DefaultTask {
-    @InputFile
-    @PathSensitive(PathSensitivity.NONE)
-    abstract RegularFileProperty getNoticesSource()
-
     @InputFile
     @PathSensitive(PathSensitivity.NONE)
     abstract RegularFileProperty getGplSource()
@@ -34,11 +30,7 @@ abstract class PrepareLicenseAssets extends DefaultTask {
 
     @TaskAction
     void prepare() {
-        File notices = noticesSource.get().asFile
         File gpl = gplSource.get().asFile
-        if (!notices.isFile() || notices.length() <= 0L) {
-            throw new GradleException('THIRD_PARTY_NOTICES.md 缺失或为空，无法打包许可材料。')
-        }
         if (!gpl.isFile() || gpl.length() <= 0L) {
             throw new GradleException('LICENSES/GPL-3.0-only.txt 缺失或为空，无法打包许可材料。')
         }
@@ -46,8 +38,15 @@ abstract class PrepareLicenseAssets extends DefaultTask {
         if (!licensesDir.mkdirs() && !licensesDir.isDirectory()) {
             throw new GradleException('无法创建 APK 许可资源目录。')
         }
-        java.nio.file.Files.copy(notices.toPath(), new File(licensesDir, 'THIRD_PARTY_NOTICES.txt').toPath(),
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        // Incremental builds may retain an asset removed from this task's input.
+        File[] stale = licensesDir.listFiles()
+        if (stale != null) {
+            for (File file : stale) {
+                if (file.isFile() && !file.delete()) {
+                    throw new GradleException('无法清理旧的许可资源：' + file.name)
+                }
+            }
+        }
         java.nio.file.Files.copy(gpl.toPath(), new File(licensesDir, 'GPL-3.0-only.txt').toPath(),
                 java.nio.file.StandardCopyOption.REPLACE_EXISTING)
     }
@@ -124,8 +123,9 @@ android {
         // 1.3.19：当前播放接口、便携 V5 签名与一次性设备身份迁移。
         // 1.3.20：升级首启身份迁移、触摸首击与全页面密度修复。
         // 1.3.22：播放与连播期间同步窗口常亮、媒体会话和音频焦点。
-        versionCode 38
-        versionName "1.3.22"
+        // 1.3.23：完整官方榜单、分类筛选、详情资料与预约剧详情修复。
+        versionCode 39
+        versionName "1.3.23"
 
 
         ndk {
@@ -251,7 +251,6 @@ if (!offlineUi) {
         onVariants(selector().all()) { variant ->
             def prepareLicenses = tasks.register(
                     "prepare${variant.name.capitalize()}LicenseAssets", PrepareLicenseAssets) {
-                noticesSource.set(rootProject.layout.projectDirectory.file('THIRD_PARTY_NOTICES.md'))
                 gplSource.set(rootProject.layout.projectDirectory.file('LICENSES/GPL-3.0-only.txt'))
                 outputDir.set(layout.buildDirectory.dir("generated/licenseAssets/${variant.name}"))
             }

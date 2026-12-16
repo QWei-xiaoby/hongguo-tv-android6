@@ -4,6 +4,8 @@ import android.os.Bundle;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.FrameLayout;
 import android.widget.GridLayout;
@@ -18,16 +20,20 @@ import java.util.concurrent.Executors;
 
 /** Official rankings, with separate category and board controls for the remote. */
 public class RankingsActivity extends TvActivity {
+    private static final int RANK_LIMIT = 99;
     private final ExecutorService loader = Executors.newFixedThreadPool(2);
     private final List<List<View>> focusRows = new ArrayList<>();
     private Api api;
     private LibraryRepository library;
     private LinearLayout categories, boards;
+    private HorizontalScrollView boardsScroll;
     private GridLayout results;
     private int columns = 3;
     private ScrollView resultsScroll;
-    private TextView back, status;
+    private TextView back, status, filterTab;
     private String category = "series", board = "recommend";
+    private String panel = "", background = "", panelName = "", backgroundName = "";
+    private Api.RankPanel panelOptions = Api.RankPanel.EMPTY;
     private int generation;
 
     @Override protected void onCreate(Bundle saved) {
@@ -38,17 +44,26 @@ public class RankingsActivity extends TvActivity {
         if (saved != null) {
             category = saved.getString("rank-category", "series");
             board = saved.getString("rank-board", "recommend");
+            panel = saved.getString("rank-panel", "");
+            background = saved.getString("rank-background", "");
+            panelName = saved.getString("rank-panel-name", "");
+            backgroundName = saved.getString("rank-background-name", "");
         }
         if (!"series".equals(category) && !"comic".equals(category)
                 && !"short_play".equals(category) && !"ai_series".equals(category)) category = "series";
         if (!validBoard(category, board)) board = "recommend";
+        if (!validFilter(panel)) panel = "";
+        if (!validFilter(background)) background = "";
         buildUi();
         load();
     }
 
     private static boolean validBoard(String category, String board) {
-        if ("series".equals(category)) return "recommend".equals(board) || "new".equals(board);
-        return "recommend".equals(board) || "new".equals(board) || "hot".equals(board);
+        return Api.supportsRankBoard(category, board);
+    }
+
+    private static boolean validFilter(String value) {
+        return value == null || value.isEmpty() || value.matches("[A-Za-z0-9_,-]{1,160}");
     }
 
     private void buildUi() {
@@ -70,14 +85,21 @@ public class RankingsActivity extends TvActivity {
         LinearLayout filters = TvUi.row(this);
         filters.setPadding(0, dp(8), 0, dp(8));
         boards = TvUi.row(this);
-        filters.addView(boards);
+        boardsScroll = new HorizontalScrollView(this);
+        boardsScroll.setFocusable(false);
+        boardsScroll.setHorizontalScrollBarEnabled(false);
+        boardsScroll.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        boardsScroll.setClipToPadding(false);
+        boardsScroll.setClipChildren(false);
+        boardsScroll.addView(boards, new HorizontalScrollView.LayoutParams(-2, -1));
+        filters.addView(boardsScroll, new LinearLayout.LayoutParams(0, -1, 1));
         status = TvUi.text(this, "正在加载官方榜单…", 12, TvUi.DIM);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setPadding(dp(12), 0, 0, 0);
         status.setSingleLine();
         status.setEllipsize(TextUtils.TruncateAt.END);
         status.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        filters.addView(status, new LinearLayout.LayoutParams(0, -1, 1));
+        filters.addView(status, new LinearLayout.LayoutParams(dp(130), -1));
         root.addView(filters, new LinearLayout.LayoutParams(-1, dp(52)));
         resultsScroll = new ScrollView(this);
         resultsScroll.setFocusable(false);
@@ -100,14 +122,14 @@ public class RankingsActivity extends TvActivity {
         Object tag = focused == null ? null : focused.getTag();
         categories.removeAllViews();
         boards.removeAllViews();
-        // Same category set as the desktop client: series, comic, short play, AI.
         String[][] types = {{"系列剧", "series"}, {"漫剧", "comic"},
-                {"真人短剧", "short_play"}, {"AI 剧", "ai_series"}};
+                {"真人剧", "short_play"}, {"AI 剧", "ai_series"}};
         for (String[] type : types) {
             TextView tab = TvUi.tab(this, type[0], category.equals(type[1]), () -> {
                 if (category.equals(type[1])) return;
                 category = type[1];
                 if (!validBoard(category, board)) board = "recommend";
+                clearFilters();
                 renderControls();
                 load();
             });
@@ -115,24 +137,123 @@ public class RankingsActivity extends TvActivity {
             tab.setTag("rank-category:" + type[1]);
             categories.addView(tab);
         }
-        String[][] choices = "series".equals(category)
-                ? new String[][]{{"推荐榜", "recommend"}, {"新季榜", "new"}}
-                : new String[][]{{"推荐榜", "recommend"}, {"热播榜", "hot"}, {"新剧榜", "new"}};
-        for (String[] choice : choices) {
-            TextView tab = TvUi.tab(this, choice[0], board.equals(choice[1]), () -> {
-                if (board.equals(choice[1])) return;
-                board = choice[1];
+        for (String[] choice : Api.rankBoards(category)) {
+            TextView tab = TvUi.tab(this, choice[1], board.equals(choice[0]), () -> {
+                if (board.equals(choice[0])) return;
+                board = choice[0];
+                clearFilters();
                 renderControls();
                 load();
             });
             compactTab(tab);
-            tab.setTag("rank-board:" + choice[1]);
+            tab.setTag("rank-board:" + choice[0]);
             boards.addView(tab);
         }
+        filterTab = TvUi.tab(this, "分类 ∨", !panel.isEmpty() || !background.isEmpty(), this::openFilterMenu);
+        filterTab.setTextSize(14);
+        filterTab.setMinHeight(dp(36));
+        filterTab.setPadding(dp(10), 0, dp(10), 0);
+        filterTab.setLayoutParams(new LinearLayout.LayoutParams(-2, dp(36)));
+        filterTab.setTag("rank-filter");
+        boards.addView(filterTab);
+        updateFilterTab();
         linkFocus();
         View restored = tag == null ? null : getWindow().getDecorView().findViewWithTag(tag);
         if (restored != null) restored.requestFocus();
-        else if (focused != null) boards.findViewWithTag("rank-board:" + board).requestFocus();
+        else if (focused != null) {
+            View selected = boards.findViewWithTag("rank-board:" + board);
+            if (selected != null) selected.requestFocus();
+        }
+    }
+
+    private void clearFilters() {
+        panel = "";
+        background = "";
+        panelName = "";
+        backgroundName = "";
+        panelOptions = Api.RankPanel.EMPTY;
+    }
+
+    private void updateFilterTab() {
+        if (filterTab == null) return;
+        boolean hasOptions = panelOptions != null && !panelOptions.isEmpty();
+        filterTab.setVisibility(hasOptions ? View.VISIBLE : View.GONE);
+        String selected = joinFilterNames(panelName, backgroundName);
+        filterTab.setText(selected.isEmpty() ? "分类 ∨" : "分类 · " + selected + " ∨");
+        filterTab.setSelected(!selected.isEmpty());
+        filterTab.setContentDescription(selected.isEmpty() ? "榜单分类" : "榜单分类，已选 " + selected);
+    }
+
+    private static String joinFilterNames(String first, String second) {
+        if (first == null || first.isEmpty()) return second == null ? "" : second;
+        if (second == null || second.isEmpty()) return first;
+        return first + " / " + second;
+    }
+
+    private static final class FilterChoice {
+        final String id, name;
+        FilterChoice(String id, String name) { this.id = id; this.name = name; }
+    }
+
+    private void openFilterMenu() {
+        if (panelOptions == null || panelOptions.isEmpty()) return;
+        final String[] next = {panel, panelName, background, backgroundName};
+        final Runnable apply = () -> {
+            panel = next[0];
+            panelName = next[1];
+            background = next[2];
+            backgroundName = next[3];
+            applyFilters();
+        };
+        if (!panelOptions.groups.isEmpty()) {
+            chooseFilter("榜单分类", panelOptions.groups, panel, choice -> {
+                next[0] = choice.id;
+                next[1] = choice.id.isEmpty() ? "" : choice.name;
+                if (!panelOptions.backgrounds.isEmpty()) {
+                    chooseFilter("榜单时间", panelOptions.backgrounds, background, picked -> {
+                        next[2] = picked.id;
+                        next[3] = picked.id.isEmpty() ? "" : picked.name;
+                        apply.run();
+                    });
+                } else apply.run();
+            });
+        } else if (!panelOptions.backgrounds.isEmpty()) {
+            chooseFilter("榜单时间", panelOptions.backgrounds, background, picked -> {
+                next[2] = picked.id;
+                next[3] = picked.id.isEmpty() ? "" : picked.name;
+                apply.run();
+            });
+        }
+    }
+
+    private void chooseFilter(String title, List<Api.RankGroup> groups, String current,
+                              java.util.function.Consumer<FilterChoice> next) {
+        final List<FilterChoice> choices = new ArrayList<>();
+        choices.add(new FilterChoice("", "全部"));
+        for (Api.RankGroup group : groups) {
+            boolean prefix = groups.size() > 1 && group.name != null && !group.name.isEmpty();
+            for (Api.RankOption option : group.items) {
+                if (option.id.isEmpty()) continue;
+                String label = prefix ? group.name + " · " + option.name : option.name;
+                choices.add(new FilterChoice(option.id, label));
+                if (choices.size() >= 60) break;
+            }
+            if (choices.size() >= 60) break;
+        }
+        String[] labels = new String[choices.size()];
+        for (int i = 0; i < choices.size(); i++) {
+            String label = choices.get(i).name;
+            labels[i] = choices.get(i).id.equals(current) ? "✓ " + label : label;
+        }
+        new android.app.AlertDialog.Builder(this).setTitle(title)
+                .setItems(labels, (dialog, which) -> {
+                    next.accept(choices.get(which));
+                }).setNegativeButton("取消", null).show();
+    }
+
+    private void applyFilters() {
+        updateFilterTab();
+        load();
     }
 
     private void compactTab(TextView tab) {
@@ -145,6 +266,7 @@ public class RankingsActivity extends TvActivity {
     private void load() {
         final int request = ++generation;
         final String selectedCategory = category, selectedBoard = board;
+        final String selectedPanel = panel, selectedBackground = background;
         boolean resultFocused = results.hasFocus();
         results.removeAllViews();
         if (resultFocused) boards.findViewWithTag("rank-board:" + board).requestFocus();
@@ -153,8 +275,14 @@ public class RankingsActivity extends TvActivity {
         linkFocus();
         loader.execute(() -> {
             try {
-                List<Api.Series> rows = requestRank(selectedCategory, selectedBoard);
-                publish(request, () -> showRows(rows));
+                List<Api.Series> rows = requestRank(selectedCategory, selectedBoard,
+                        selectedPanel, selectedBackground);
+                publish(request, () -> {
+                    panelOptions = api.rankPanel(selectedCategory, selectedBoard);
+                    updateFilterTab();
+                    linkFocus();
+                    showRows(rows);
+                });
             } catch (Exception error) {
                 publish(request, () -> showRetry("榜单暂时加载失败，请重试。"));
             }
@@ -163,7 +291,16 @@ public class RankingsActivity extends TvActivity {
 
     /** Debug fixtures replace transport while exercising the actual request-generation guard. */
     protected List<Api.Series> requestRank(String category, String board) throws Exception {
-        return api.rank(category, board, 50);
+        return api.rank(category, board, RANK_LIMIT);
+    }
+
+    /** Production requests keep real panel/background selections across all ranking pages. */
+    protected List<Api.Series> requestRank(String category, String board, String panel, String background)
+            throws Exception {
+        if ((panel == null || panel.isEmpty()) && (background == null || background.isEmpty())) {
+            return requestRank(category, board);
+        }
+        return api.rank(category, board, RANK_LIMIT, panel, background);
     }
 
     private void publish(int request, Runnable action) {
@@ -174,12 +311,10 @@ public class RankingsActivity extends TvActivity {
     }
 
     private String label() {
-        String type = "series".equals(category) ? "系列剧"
-                : "comic".equals(category) ? "漫剧"
-                : "short_play".equals(category) ? "真人短剧" : "AI 剧";
-        String selected = "new".equals(board) ? ("series".equals(category) ? "新季榜" : "新剧榜")
-                : "hot".equals(board) ? "热播榜" : "推荐榜";
-        return type + " · " + selected;
+        String selected = Api.rankBoardTitle(category, board);
+        String type = Api.rankCategoryTitle(category) + " · " + (selected.isEmpty() ? board : selected);
+        String filtered = joinFilterNames(panelName, backgroundName);
+        return filtered.isEmpty() ? type : type + " · " + filtered;
     }
 
     private void showRows(List<Api.Series> rows) {
@@ -251,7 +386,10 @@ public class RankingsActivity extends TvActivity {
         LinearLayout row = TvUi.row(this);
         row.setId(View.generateViewId());
         row.setTag("rank-item:" + series.seriesId);
-        row.setContentDescription("第 " + series.rank + " 名，" + series.title + "，" + series.category + "，" + series.hot);
+        String summary = series.metricLine();
+        row.setContentDescription("第 " + series.rank + " 名，" + series.title
+                + (series.category.isEmpty() ? "" : "，" + series.category)
+                + (summary.isEmpty() ? ("，" + series.hot) : "，" + summary));
         row.setPadding(dp(8), dp(8), dp(10), dp(8));
         TvFocus.applyCard(row, this, 10);
         FrameLayout cover = new FrameLayout(this);
@@ -265,32 +403,64 @@ public class RankingsActivity extends TvActivity {
         LinearLayout copy = TvUi.column(this);
         copy.setGravity(Gravity.CENTER_VERTICAL);
         copy.setPadding(dp(10), 0, 0, 0);
+        String primary = series.primaryMetric();
+        LinearLayout titleRow = TvUi.row(this);
         TextView title = TvUi.heading(this, series.title, 15);
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
-        copy.addView(title);
-        String detail = !series.category.isEmpty() ? series.category
-                : series.episodeCount > 0 ? series.episodeCount + " 集" : "选集与分季";
+        titleRow.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        if (!primary.isEmpty()) {
+            TextView badge = TvUi.text(this, primary, 11, TvUi.ACCENT);
+            badge.setSingleLine(true);
+            badge.setEllipsize(TextUtils.TruncateAt.END);
+            badge.setMaxWidth(dp(86));
+            badge.setPadding(dp(6), 0, 0, 0);
+            badge.setTag("rank-primary:" + series.seriesId);
+            titleRow.addView(badge, new LinearLayout.LayoutParams(-2, -2));
+        }
+        copy.addView(titleRow);
+        String detail;
+        if (!series.actors.isEmpty()) detail = join(series.actors, 3);
+        else if (!series.category.isEmpty()) detail = series.category;
+        else detail = series.episodeCount > 0 ? series.episodeCount + " 集" : "选集与分季";
         TextView meta = TvUi.text(this, detail, 11, TvUi.DIM);
         meta.setSingleLine();
         meta.setEllipsize(TextUtils.TruncateAt.END);
         meta.setPadding(0, dp(3), 0, dp(1));
         copy.addView(meta);
-        TextView heat = TvUi.text(this, series.hot.isEmpty() ? series.intro : series.hot, 11, TvUi.ACCENT);
-        heat.setSingleLine();
-        heat.setEllipsize(TextUtils.TruncateAt.END);
-        if (!TextUtils.isEmpty(heat.getText())) copy.addView(heat);
+        String metrics = series.secondaryMetricLine();
+        if (metrics.isEmpty() && primary.isEmpty()) {
+            metrics = summary.isEmpty() ? (series.hot.isEmpty() ? series.intro : series.hot) : summary;
+        }
+        TextView metric = TvUi.text(this, metrics, 11, TvUi.ACCENT);
+        metric.setMaxLines(2);
+        metric.setEllipsize(TextUtils.TruncateAt.END);
+        metric.setTag("rank-metrics:" + series.seriesId);
+        if (!TextUtils.isEmpty(metric.getText())) copy.addView(metric);
         row.addView(copy, new LinearLayout.LayoutParams(0, -1, 1));
         row.setOnClickListener(view -> SeriesDialog.show(this, series, library));
         return row;
+    }
+
+    private static String join(List<String> values, int limit) {
+        StringBuilder builder = new StringBuilder();
+        for (int i = 0; i < values.size() && i < limit; i++) {
+            String value = values.get(i);
+            if (value == null || value.isEmpty()) continue;
+            if (builder.length() > 0) builder.append(" · ");
+            builder.append(value);
+        }
+        return builder.toString();
     }
 
     private void linkFocus() {
         focusRows.clear();
         List<View> categoryRow = new ArrayList<>(), boardRow = new ArrayList<>();
         categoryRow.add(back);
-        for (int index = 0; index < categories.getChildCount(); index++) categoryRow.add(categories.getChildAt(index));
-        for (int index = 0; index < boards.getChildCount(); index++) boardRow.add(boards.getChildAt(index));
+        for (int index = 0; index < categories.getChildCount(); index++)
+            if (categories.getChildAt(index).getVisibility() == View.VISIBLE) categoryRow.add(categories.getChildAt(index));
+        for (int index = 0; index < boards.getChildCount(); index++)
+            if (boards.getChildAt(index).getVisibility() == View.VISIBLE) boardRow.add(boards.getChildAt(index));
         if (!categoryRow.isEmpty()) focusRows.add(categoryRow);
         if (!boardRow.isEmpty()) focusRows.add(boardRow);
         for (int index = 0; index < results.getChildCount(); index += columns) {
@@ -322,6 +492,10 @@ public class RankingsActivity extends TvActivity {
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putString("rank-category", category);
         state.putString("rank-board", board);
+        state.putString("rank-panel", panel);
+        state.putString("rank-background", background);
+        state.putString("rank-panel-name", panelName);
+        state.putString("rank-background-name", backgroundName);
         super.onSaveInstanceState(state);
     }
 

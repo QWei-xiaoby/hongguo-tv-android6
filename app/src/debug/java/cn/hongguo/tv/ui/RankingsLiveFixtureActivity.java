@@ -21,4 +21,13 @@ public final class RankingsLiveFixtureActivity extends RankingsActivity {
         returned = new ArrayList<>(rows);
         return rows;
     }
+
+    @Override protected List<Api.Series> requestRank(String category, String board,
+                                                     String panel, String background) throws Exception {
+        if ((panel == null || panel.isEmpty()) && (background == null || background.isEmpty()))
+            return requestRank(category, board);
+        List<Api.Series> rows = super.requestRank(category, board, panel, background);
+        returned = new ArrayList<>(rows);
+        return rows;
+    }
 }
