@@ -40,8 +40,6 @@
 - 设备身份迁移：`DeviceIdentityMigrationFileStoreTest` 与 `DeviceRegistrationTest` 等覆盖 revision 1→2 一次性迁移、每安装独立注册、候选恢复不重复注册、失败/中断恢复、跨进程锁与文件双副本恢复；注册改为已验证 JSON profile，不依赖旧本地编码组件，不携带账号 session 材料。
 - 搜索迁移窗口：`PlaybackV5Test` 覆盖搜索、季发现/季查询、详情核对与全部播放回退共用一个已提交身份快照；未提交时在手机接口、官网备用和签名器前终止，普通详情读取可继续使用 active 身份。
 - 既有修复回归：搜索网格、快捷播放设置、下一集预热与 EOS 恢复的既有设备/JVM 验收保留在下方历史记录。
-- 许可与来源：第三方组件许可与来源见 `THIRD_PARTY_NOTICES.md` 与 `LICENSES/`。
-
 ## 隔离 Android 设备验收
 
 - 在新建隔离 MuMu Android 15 实例 1 上全新安装 `1.3.19` Debug/QA 包：冷启动 448ms，匿名设备一次注册即提交 `COMMITTED`（revision 2、attempts=1）。日志确认 V5 主路径多次返回 `code=0 tracks=5`。
