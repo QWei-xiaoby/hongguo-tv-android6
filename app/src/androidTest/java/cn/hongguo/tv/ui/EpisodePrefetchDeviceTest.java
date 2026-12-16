@@ -8,6 +8,7 @@ import android.os.Looper;
 import android.test.InstrumentationTestCase;
 import android.view.PixelCopy;
 import android.view.SurfaceView;
+import android.view.WindowManager;
 import java.io.*;
 import java.net.*;
 import java.net.Proxy;
@@ -30,6 +31,7 @@ public class EpisodePrefetchDeviceTest extends InstrumentationTestCase {
     private byte[] media;
     private volatile boolean stopped;
     private volatile String blocked = "";
+    private volatile boolean abortAfterGate;
     private CountDownLatch gate = new CountDownLatch(1), entered = new CountDownLatch(1);
     private final Map<String,AtomicInteger> downloads = new ConcurrentHashMap<>();
     private String prefix;
@@ -65,7 +67,10 @@ public class EpisodePrefetchDeviceTest extends InstrumentationTestCase {
             OutputStream out=connection.getOutputStream();
             out.write(("HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: "+media.length+"\r\nConnection: close\r\n\r\n").getBytes("US-ASCII"));
             int half=media.length/2;out.write(media,0,half);out.flush();
-            if(path.contains(blocked)&&!blocked.isEmpty()){entered.countDown();gate.await(15,TimeUnit.SECONDS);}
+            if(path.contains(blocked)&&!blocked.isEmpty()){
+                entered.countDown();gate.await(15,TimeUnit.SECONDS);
+                if (abortAfterGate) return;
+            }
             out.write(media,half,media.length-half);out.flush();
         } catch(Exception ignored) { }
     }
@@ -96,10 +101,11 @@ public class EpisodePrefetchDeviceTest extends InstrumentationTestCase {
         }),main(condition));
     }
     private int count(int episode,int cap){AtomicInteger count=downloads.get("/"+prefix+episode+"/"+cap+".mp4");return count==null?0:count.get();}
-    private void open()throws Exception {
+    private void open()throws Exception { open(true); }
+    private void open(boolean autoplay)throws Exception {
         JSONArray eps=new JSONArray();for(int i=1;i<=5;i++)eps.put(new JSONObject().put("vid",prefix+i).put("num",i));
         getInstrumentation().getTargetContext().getSharedPreferences("cn.hongguo.tv.ui.PrefetchPlayerFixtureActivity",0).edit()
-                .putInt("quality",0).putInt("speed",0).putBoolean("autoplay",true).apply();
+                .putInt("quality",0).putInt("speed",0).putBoolean("autoplay",autoplay).apply();
         Intent intent=new Intent(getInstrumentation().getTargetContext(),PrefetchPlayerFixtureActivity.class)
                 .putExtra(PlayerActivity.EXTRA_SERIES_ID,"9900000000000000004").putExtra(PlayerActivity.EXTRA_TITLE,"预加载验收")
                 .putExtra(PlayerActivity.EXTRA_EPISODES,eps.toString()).putExtra(PlayerActivity.EXTRA_START_INDEX,0)
@@ -107,6 +113,10 @@ public class EpisodePrefetchDeviceTest extends InstrumentationTestCase {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         activity=(PrefetchPlayerFixtureActivity)getInstrumentation().startActivitySync(intent);
         await(()->(Boolean)field("prepared")&&((MediaPlayer)field("player")).getCurrentPosition()>250,10000);
+    }
+    private boolean keepScreenOn() {
+        return main(() -> (activity.getWindow().getAttributes().flags
+                & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0);
     }
     private void choose(int i){main(()->{set("requestedStartPosition",0L);invoke("play",new Class<?>[]{int.class},i);return null;});}
     private Bitmap frame()throws Exception {
@@ -147,18 +157,36 @@ public class EpisodePrefetchDeviceTest extends InstrumentationTestCase {
     }
     public void testNaturalCompletionUsesReadyNextFile()throws Exception {
         open();await(()->job("file")!=null,8000);
+        assertTrue("自然播放期间必须保持屏幕常亮",keepScreenOn());
         main(()->{set("autoplay",true);return null;});
         // Let actual decoded samples finish; a default sync-frame seek could
         // land at the previous keyframe rather than the requested timestamp.
         await(()->(Integer)field("index")==1&&(Boolean)field("prepared")&&((MediaPlayer)field("player")).getCurrentPosition()>100,16000);
         assertEquals(1,count(2,1080));
+        assertTrue("自然结束进入下一集并开始播放后不能丢失常亮",keepScreenOn());
         WatchRecord record=HistoryStore.get(activity).find((String)main(()->field("playbackOwner")),"9900000000000000004");
         assertEquals(1,record.episode);assertEquals(12000L,record.position);
     }
+    public void testNaturalCompletionIntoBlockedNextEpisodeKeepsAwakeUntilFailureClearsIt()throws Exception {
+        blocked=prefix+"2";open();
+        assertTrue("下一集受控下载未卡住",entered.await(5,TimeUnit.SECONDS));
+        assertTrue("第一集播放在自然结束前必须保持常亮",keepScreenOn());
+        abortAfterGate=true;
+        await(()->(Integer)field("index")==1&&field("activeEpisodeLoad")!=null,16000);
+        assertTrue("自然结束进入下一集准备期间丢失常亮",keepScreenOn());
+        gate.countDown();
+        await(()->{String state=(String)field("playbackStatusProbe");return state!=null&&state.startsWith("✗");},8000);
+        assertFalse("下一集准备失败后仍阻止系统屏保",keepScreenOn());
+    }
     public void testNaturalCompletionWithAutoplayOffPreservesEndProgress()throws Exception {
-        open();await(()->job("file")!=null,8000);
-        main(()->{invoke("toggleAutoplay",new Class<?>[0]);return null;});
+        open(false);await(()->job("file")!=null,8000);
+        // A pending next-season preparation may still exist even though
+        // autoplay is disabled; completion must not keep the screen awake.
+        main(()->{set("nextPreparing",true);return null;});
+        assertTrue("播放期间必须保持常亮",keepScreenOn());
         await(()->"本集播放完毕".equals(field("playbackStatusProbe")),16000);
+        assertTrue("测试必须保留仍在进行的下一季预取状态",(Boolean)field("nextPreparing"));
+        assertFalse("关闭连播后自然结束仍保持屏幕常亮",keepScreenOn());
         assertEquals(0,main(()->field("index")));
         main(()->{invoke("flushProgress",new Class<?>[0]);return null;});
         WatchRecord record=HistoryStore.get(activity).find((String)main(()->field("playbackOwner")),"9900000000000000004");

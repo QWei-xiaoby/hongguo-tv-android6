@@ -1,3 +1,27 @@
+# TV 1.3.21 播放期间防止 Android TV 系统屏保验收
+
+2026-12-16（Asia/Shanghai），版本 `1.3.21` / `versionCode 37`。正式包名仍为 `cn.hongguo.tv`，沿用原发布签名，并同时包含 ARM64 与 ARM32 依赖。
+
+## 根因与实现
+
+- 旧版播放器没有任何窗口常亮设置。Android TV 按系统不活跃时间进入屏保或 Ambient Mode，所以即使视频持续播放，索尼 XR70 在长时间没有遥控输入后仍会进入系统屏保。
+- 播放器窗口在“前台、可交互、播放意图仍开启、未暂停、未失败，且解码器正在播放或正在准备下一项”时设置 `FLAG_KEEP_SCREEN_ON`。用户暂停、离开前台、播放失败、关闭连播后自然结束或退出播放器时清除该标志，恢复系统默认屏保计时。
+- 换集、清晰度切换、自动连播及下一季准备期间保持常亮；关闭连播时即使后台预取仍在进行也不会误保持常亮。只改播放器窗口，不修改主界面、片库、账号等页面，不申请 `WAKE_LOCK` 权限。
+
+## 已执行验证
+
+- JVM：最终代码串行执行 **44 个 suite、365 项**，0 failure、0 error、0 skipped。新增 `PlayerScreenAwakePolicyTest` 覆盖播放中、准备中、暂停、离前台、失败、无连播结束与窗口失效等状态组合。
+- 工具合同：`python -m unittest discover -s tools -p 'test_*.py'` 为 **59/59**。
+- 独立离线 Android 套件：MuMu Android 15 实例 0 上 **15 组 100/100**，全部 cleanup 通过，安装 APK 摘要与构建匹配。新增 `ui.PlayerScreenAwake` 3/3，验证真实 `Window.getAttributes().flags`：活跃播放置位，遥控确定键暂停后清除、继续后恢复，切集准备期间保持且失败后清除，`onPause` 与 `finish/onDestroy` 清除；其他既有 14 组 97/97 无回归。
+- 真实解码预加载套件 `EpisodePrefetchDeviceTest`：MuMu Android 15 上 **8/8**，覆盖真实本地 H.264 自然播放结束进入已预热下一集、自然结束进入受控阻塞的下一集下载并在失败后清除常亮，以及关闭连播且后台 `nextPreparing` 仍为真时自然结束必须清除常亮。该套件使用本地回环 HTTP 与真实 MediaPlayer，不访问公网。
+- Release 构建：`:app:clean :app:assembleRelease :app:lintRelease` 通过；lint 为 **0 error、20 warning**，不声称 warning-free。
+- Release APK `hongguo-tv-1.3.21.apk` 为 **3,305,959 字节**，SHA-256 **`81180f97938c7e8745642e1c1a5b9a512d1806ecaa7250e4218cc6f69787bb96`**。
+- `apksigner` 验证 v2 签名有效且证书与原 TV 发布证书一致；`aapt` 确认包名 `cn.hongguo.tv`、`versionCode 37`、`versionName 1.3.21`、非 debuggable、含 ARM64 与 ARM32 原生代码；`publish.verify_apk_contents` 同时通过未注册设备标记、双 ABI 库与随包许可/来源声明校验。
+
+## 未覆盖边界
+
+本轮在 MuMu Android 15 与真实 H.264 解码上验证窗口常亮标志和生命周期，没有索尼 XR70 实体电视或其它 Android TV 厂商系统屏保实现。标准 `FLAG_KEEP_SCREEN_ON` 是 Android TV 播放器的通用接口，最终视觉效果仍需 issue 用户覆盖安装 `1.3.21` 后复测；不把模拟器验证扩展为所有厂商系统屏保均已通过。
+
 # TV 1.3.20 升级首启身份竞态、触屏首击与全页面密度验收
 
 2026-12-16（Asia/Shanghai），版本 `1.3.20` / `versionCode 36`。正式包名仍为 `cn.hongguo.tv`，沿用原发布签名，并同时包含 ARM64 与 ARM32 依赖。
