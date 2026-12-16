@@ -162,6 +162,8 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
     private boolean playbackWanted = true;
     private boolean preparingPlayer, playbackFailed;
     private int seekSettledPosition;
+    private PlayerPlaybackSession playbackSession;
+    private long lastSessionUpdateMs;
 
     private static final class SeasonTarget {
         SeasonRepository.Season season;
@@ -228,6 +230,7 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
         api = new Api(this);
         cache = new MediaCache(this);
         progress = new PlayProgress(this);
+        playbackSession = new PlayerPlaybackSession(this);
         library = cn.hongguo.tv.cache.LibraryRepository.get(this);
         playbackOwner = library.owner();
         playbackIdentity = cn.hongguo.tv.account.Account.load(this).sessionIdentity();
@@ -898,9 +901,10 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
     private void refreshKeepScreenOn() {
         android.view.Window window = getWindow();
         if (window == null) return;
+        boolean playing = playerPlayingSafely();
         boolean keep = PlayerScreenAwakePolicy.shouldKeepAwake(
                 foreground, playbackUiActive(), playbackWanted, userPaused, playbackFailed,
-                playerPlayingSafely(), playbackLoading());
+                playing, playbackLoading());
         try {
             if (keep) {
                 window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -909,6 +913,29 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
             }
         } catch (RuntimeException error) {
             Log.w(TAG, "设置播放常亮状态失败", error);
+        }
+        if (playbackSession != null && keep) {
+            String title = seriesTitle == null ? "" : seriesTitle;
+            if (!episodes.isEmpty() && index >= 0 && index < episodes.size())
+                title += " 第 " + episodes.get(index).num + " 集";
+            if (playing && !userPaused && !playbackFailed) {
+                int position = 0, duration = 0;
+                try {
+                    if (player != null) {
+                        position = Math.max(0, player.getCurrentPosition());
+                        duration = Math.max(0, player.getDuration());
+                    }
+                } catch (IllegalStateException ignored) { }
+                lastSessionUpdateMs = android.os.SystemClock.elapsedRealtime();
+                playbackSession.update(android.media.session.PlaybackState.STATE_PLAYING,
+                        title, position, duration);
+            } else {
+                lastSessionUpdateMs = android.os.SystemClock.elapsedRealtime();
+                playbackSession.update(android.media.session.PlaybackState.STATE_BUFFERING,
+                        title, currentPlaybackPosition(), 0);
+            }
+        } else if (playbackSession != null) {
+            playbackSession.deactivate();
         }
     }
 
@@ -1141,6 +1168,8 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
                         timeView.setText(String.format(Locale.US, "%s / %s  %s×",
                                 fmt(pos), fmt(dur), trimSpeed()));
                     }
+                    long now = android.os.SystemClock.elapsedRealtime();
+                    if (now - lastSessionUpdateMs >= 1000) refreshKeepScreenOn();
                 } catch (Throwable ignored) {
                 }
                 ui.postDelayed(this, 1000);
@@ -2156,6 +2185,7 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
         if (seasonPicker != null) seasonPicker.dismiss();
         releasePlayer();
         if (cache != null) new Thread(() -> { synchronized (preparationLock) { cache.trim(); } }, "cache-trim").start();
+        if (playbackSession != null) playbackSession.release();
         refreshKeepScreenOn();
         super.onDestroy();
     }

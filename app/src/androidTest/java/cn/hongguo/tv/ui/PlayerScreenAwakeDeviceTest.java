@@ -140,6 +140,29 @@ public final class PlayerScreenAwakeDeviceTest extends InstrumentationTestCase {
         assertFalse("退出播放器后仍带 FLAG_KEEP_SCREEN_ON", keepScreenOn());
     }
 
+    public void testPlaybackSessionTracksPlayPauseAndRelease() throws Exception {
+        waitFor("初始暂停状态不应声明为活跃播放会话", () -> !playbackSessionActive(), 3000);
+        pressSelect();
+        waitFor("播放时没有发布活跃 MediaSession", this::playbackSessionActive, 3000);
+        waitFor("播放时没有声明 PLAYING", () -> playbackSessionState() == 3, 3000);
+        assertTrue("活跃播放没有持有媒体音频焦点", playbackSessionAudioFocus());
+
+        pressSelect();
+        waitFor("暂停后没有撤销 MediaSession 活跃状态", () -> !playbackSessionActive(), 3000);
+        assertFalse("暂停后仍声明正在播放", playbackSessionState() == 3);
+        assertFalse("暂停后没有释放媒体音频焦点", playbackSessionAudioFocus());
+
+        pressSelect();
+        waitFor("继续播放没有恢复 PLAYING 状态", () -> playbackSessionState() == 3, 3000);
+
+        main(() -> {
+            activity.finish();
+            return null;
+        });
+        waitFor("退出后页面没有完成销毁", () -> main(activity::isDestroyed), 5000);
+        assertFalse("退出播放器后 MediaSession 仍活跃", playbackSessionActive());
+    }
+
     private void pressSelect() {
         main(() -> {
             long now = SystemClock.uptimeMillis();
@@ -155,6 +178,48 @@ public final class PlayerScreenAwakeDeviceTest extends InstrumentationTestCase {
     private boolean windowFlag() {
         return (activity.getWindow().getAttributes().flags
                 & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0;
+    }
+
+    private boolean playbackSessionActive() {
+        return main(() -> {
+            Object session = field("playbackSession");
+            if (session == null) return false;
+            try {
+                Method method = session.getClass().getDeclaredMethod("activeForTest");
+                method.setAccessible(true);
+                return (Boolean) method.invoke(session);
+            } catch (ReflectiveOperationException error) {
+                throw new AssertionError(error);
+            }
+        });
+    }
+
+    private int playbackSessionState() {
+        return main(() -> {
+            Object session = field("playbackSession");
+            if (session == null) return -1;
+            try {
+                Method method = session.getClass().getDeclaredMethod("playbackStateForTest");
+                method.setAccessible(true);
+                return (Integer) method.invoke(session);
+            } catch (ReflectiveOperationException error) {
+                throw new AssertionError(error);
+            }
+        });
+    }
+
+    private boolean playbackSessionAudioFocus() {
+        return main(() -> {
+            Object session = field("playbackSession");
+            if (session == null) return false;
+            try {
+                Method method = session.getClass().getDeclaredMethod("hasAudioFocusForTest");
+                method.setAccessible(true);
+                return (Boolean) method.invoke(session);
+            } catch (ReflectiveOperationException error) {
+                throw new AssertionError(error);
+            }
+        });
     }
 
     private String status() {

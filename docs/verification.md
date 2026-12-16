@@ -1,3 +1,23 @@
+# TV 1.3.22 播放期间媒体状态与 Android TV 待机识别验收
+
+2026-12-16（Asia/Shanghai），版本 `1.3.22` / `versionCode 38`。正式包名仍为 `cn.hongguo.tv`，沿用原发布签名，并同时包含 ARM64 与 ARM32 依赖。
+
+## 补充根因与实现
+
+- issue #6 的补充反馈指出：关闭系统屏保后，连续播放到系统无操作待机时间仍会自动休眠或关机。播放器此前只设置窗口 `FLAG_KEEP_SCREEN_ON`，没有向 Android TV 发布 `MediaSession` 播放状态，也没有持有媒体音频焦点；部分厂商系统因此仍将无遥控输入视为空闲。
+- 播放器新增 `PlayerPlaybackSession`：在活跃播放时创建并激活 `MediaSession`，发布 `STATE_PLAYING`、当前标题、时长和真实播放位置，每秒随 ticker 更新，同时申请 `USAGE_MEDIA` / `CONTENT_TYPE_MOVIE` 音频焦点；换集加载与自动连播准备期间发布 `STATE_BUFFERING` 并保持窗口常亮。
+- 用户暂停、离开前台、播放失败、关闭连播后自然结束、退出或销毁时，立即清除窗口常亮、把 `MediaSession` 置为 `STATE_NONE` 并撤销活跃状态、释放音频焦点，恢复系统默认屏保与待机计时。仅作用于播放器，不改变其他页面，不申请 `WAKE_LOCK`。
+
+## 已执行验证
+
+- JVM：最终代码串行执行 **44 个 suite、365 项**，0 failure、0 error、0 skipped。
+- 工具合同：`python -m unittest discover -s tools -p 'test_*.py'` 为 **59/59**。
+- 离线 Android 套件：MuMu Android 15 实例 0 上，`ui.PlayerScreenAwake` **4/4**，覆盖真实窗口 `FLAG_KEEP_SCREEN_ON`、播放/暂停/继续、切集准备与失败清除、离前台与退出清除，以及 `MediaSession` 活跃状态、`STATE_PLAYING` 与音频焦点在播放/暂停/退出时同步切换。整套 15 组 100/100 中的前 13 组通过；`TouchActivation` 首轮因模拟器输入注入超时 6/8，唤醒并 force-stop QA 包后独立复跑 **8/8**，随后 `PlayerScreenAwake` **4/4**，确认不是本次改动回归。
+- 真实解码预加载套件 `EpisodePrefetchDeviceTest`：MuMu Android 15 上 **8/8**，覆盖真实本地 H.264 自然播放结束进入已预热下一集、阻塞下载期间保持常亮、失败后清除，以及关闭连播且 `nextPreparing` 仍为真时自然结束必须清除常亮。
+- Release 构建：`:app:clean :app:assembleRelease :app:lintRelease` 通过；lint 为 **0 error、20 warning**，不声称 warning-free。
+- Release APK `hongguo-tv-1.3.22.apk` 为 **3,307,415 字节**，SHA-256 **`ad8b619d291accbecc523456384457d1ab820528aff835758ecbb83e2a5a780e`**；`apksigner` 与 `aapt` 验证原签名、包名、`versionCode 38`、`versionName 1.3.22`、非 debuggable 及 ARM64/ARM32 原生代码。
+- 未在索尼 XR70 实体电视上验证厂商自定义待机逻辑，需用户覆盖安装 `1.3.22` 复测。
+
 # TV 1.3.21 播放期间防止 Android TV 系统屏保验收
 
 2026-12-16（Asia/Shanghai），版本 `1.3.21` / `versionCode 37`。正式包名仍为 `cn.hongguo.tv`，沿用原发布签名，并同时包含 ARM64 与 ARM32 依赖。
