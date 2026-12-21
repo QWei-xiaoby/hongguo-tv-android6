@@ -1,95 +1,79 @@
-# 红果客厅 TV
+# 红果客厅 TV · Android 6 兼容版
 
-给 Android TV 和电视盒子的短剧播放器。墨蓝与暖金界面，支持遥控器和触屏操作，可以挑剧、选集、切季、查看历史与追剧。
+给 **Android 6.0（API 23）** 及以上的电视盒子 / 投影仪使用的短剧播放器。墨蓝与暖金界面，支持遥控器和触屏操作，可以挑剧、选集、切季、查看历史与追剧。
 
-**[下载 TV 安装包](https://github.com/dddmiku/hongguo-tv/releases/latest)** · [遥控器操作](#遥控器操作) · [问题反馈](https://github.com/dddmiku/hongguo-tv/issues) · [电脑版](https://github.com/dddmiku/hongguo-desktop)
+本仓库是 [dddmiku/hongguo-tv](https://github.com/dddmiku/hongguo-tv) 的 fork，在上游 **1.3.23**（`versionCode 39`）基础上增加 Android 6 兼容支持。
 
-## 界面预览
+**[下载安装包](https://github.com/QWei-xiaoby/hongguo-tv-android6/releases/latest)** · [详细适配说明](COMPAT-ANDROID6.md) · [上游项目](https://github.com/dddmiku/hongguo-tv)
 
-精选首页以紧凑主推开场，同时展示更多热播与上新；也可以用遥控器进入片库，按体裁、题材和排序筛选。搜索结果、剧集详情和播放器选集采用适合大屏的紧凑网格。
+## 这个 fork 改了什么
 
-[![红果客厅 TV 精选首页](docs/screenshots/home.png)](docs/screenshots/home.png)
+上游 `minSdk 24`，官方 APK 的 dex 是 037，而 Android 6 只认 035，直接安装会报 `INSTALL_FAILED_OLDER_SDK`。本 fork 把 `minSdk` 降到 **23**，并修掉一批「编译期不报错、运行期才崩」的 API 24+ 调用和一处设备播放问题：
 
-<table>
-  <tr>
-    <td width="50%" align="center"><a href="docs/screenshots/playback.webp"><img src="docs/screenshots/playback.webp" alt="TV 播放页与遥控器操作提示" width="450"></a><br><strong>大屏播放，遥控器掌控</strong><br>暂停、快进退、画质与选集</td>
-    <td width="50%" align="center"><a href="docs/screenshots/details.webp"><img src="docs/screenshots/details.webp" alt="剧集海报、剧情简介和选集入口" width="450"></a><br><strong>先看简介，再挑一集</strong><br>剧集详情、直接播放与追剧</td>
-  </tr>
-</table>
+- `minSdk 24 → 23`，release 单 dex（dex 035）
+- 替换 API 24+ 的 Java 库调用：`java.util.function.Predicate/Consumer`、`Map.getOrDefault`、`ConcurrentHashMap.computeIfAbsent`、`java.util.stream`、`String.join`、`registerDefaultNetworkCallback`、`Comparator.comparingLong`
+- 修复 `PlayerActivity.applySpeed()`：在 MStar 定制 ROM 上调用 `setPlaybackParams()` 会让 MediaPlayer 在 `start()` 之后立刻抛 `-38`，导致整集无法播放
 
-点击图片可查看原图。
+共 9 个文件、+75/-33 行，改动集中在适配层，不涉及业务逻辑。
+
+## 兼容性说明
+
+| 项目 | 说明 |
+|---|---|
+| 目标设备 | 极米 Z6X（`XGIMI_TV` / `synsepalum_R`，MStar 平台，Android 6.0 / SDK 23）实测通过 |
+| 最低系统 | Android 6.0（API 23） |
+| 架构 | 包含 `arm64-v8a` 与 `armeabi-v7a` |
+| 包名 | `cn.hongguo.tv`（与上游一致） |
+| 签名 | **自签名** —— 与上游官方签名不同，安装时如提示签名冲突需先卸载旧版 |
+
+## 已知限制
+
+- **倍速功能不可用**，固定 1.0×。Android 6 + MStar ROM 上 `setPlaybackParams()` 会导致起播失败（`-38`），只能关掉。
+- 自签名，无法直接覆盖安装上游官方包；如需从官方版切换过来，请先卸载（会丢失本地历史，账号数据在云端不受影响）。
 
 ## 功能
 
+与本 fork 基于的上游版本一致：
+
 - 墨蓝与暖金的大屏界面，提供精选、片库、排行、追剧、历史和搜索入口。
-- 精选与片库支持刷新、分页和筛选；片库体裁、排序与刷新工具集中展示，网格随窗口宽度调整列数。
+- 精选与片库支持刷新、分页和筛选；网格随窗口宽度调整列数。
 - 搜索使用紧凑多列结果，支持遥控器跨行焦点、输入框编辑、空结果改词和失败重试。
 - 剧集详情展示简介、全部季和真实总集数；可切换季、直接选集、追剧或继续观看，加载失败时可重试。
-- 播放器支持暂停、快进、快退、选集、全部季、清晰度、倍速、画面比例和自动连播。快捷设置从画面底部展开，不暂停当前画面。
+- 播放器支持暂停、快进、快退、选集、全部季、清晰度、画面比例和自动连播（本 fork 倍速固定 1.0×，见上方限制）。
 - 下一集支持提前准备和自动切换；返回或应用恢复后可继续当前季、集数、位置和设置。
 - 支持手机扫码登录和验证码登录；扫码成功后同步账号、历史与追剧数据。
-- 观看历史按账号隔离并保存在本机 SQLite，支持按时间分组、搜索、筛选和分页，不按固定条数删除。未登录或断网时保留本地记录，联网后按账号同步。
+- 观看历史按账号隔离并保存在本机 SQLite，支持按时间分组、搜索、筛选和分页。
 
 ## 安装与更新
 
-安装包发布在 [Releases](https://github.com/dddmiku/hongguo-tv/releases)，问题反馈在 [Issues](https://github.com/dddmiku/hongguo-tv/issues)。PC 客户端独立维护于 [hongguo-desktop](https://github.com/dddmiku/hongguo-desktop)。
+从 [Releases](https://github.com/QWei-xiaoby/hongguo-tv-android6/releases) 下载安装包，覆盖安装即可，不要先卸载或清除应用数据（相同版本线内）。
 
-请直接覆盖安装新版，不要先卸载或清除应用数据；账号、观看历史、追剧、收藏和设置会保留。安装包同时包含 ARM64 与 ARM32 的本地组件，实际运行架构由设备和系统决定。
-
-客户端会检查新版本，并在本机校验下载安装包的大小与 SHA-256。
-
-## 遥控器操作
-
-- 普通播放：确定键暂停或继续，左右键快进或快退 10 秒，上键或菜单键打开底部快捷设置，下键打开选集。
-- 快捷设置：左右键切换功能，确定键展开并选择档位；返回键先收起选项，再收起快捷条回到画面。
-- 清晰度选项表示目标上限，实际清晰度取决于片源和本机解码能力；当前档位和已选项会明确标识。
-- 支持遥控器与触屏操作；遥控器方向键切换焦点，确定键选择，返回键逐级返回。
-- 短于 5 秒的播放位置也会保存；退出播放器前会立即写入本机进度。
-
-## 账号与数据
-
-账号页支持手机红果短剧 App 扫码登录，也保留验证码登录。二维码到期可刷新，取消、返回或切换账号后不会继续使用旧扫码结果。
-
-观看进度先保存在本机，再同步到账号；跨设备观看或回看时按最近观看时间更新，切换账号后各账号的片库和历史保持独立。
+上游项目的完整说明、遥控器操作与账号文档见 [dddmiku/hongguo-tv](https://github.com/dddmiku/hongguo-tv)。
 
 ## 构建
 
-需要 JDK 11、Gradle 7.5 和 Android SDK 33。工程使用纯 Java 与系统 View，JNA 是第三方 Java 运行依赖。
+需要 **JDK 17**、**Gradle 7.5** 和 **Android SDK 33**（`compileSdk 33` + `buildToolsVersion '33.0.0'`）。
 
-```powershell
-gradle :app:assembleRelease
+```bash
+# release 构建需要 keystore.properties 与 keystore/hongguo-tv.jks（不在仓库内）
+./gradlew :app:assembleRelease
 ```
 
-Gradle 产物位于 `app/build/outputs/apk/release/hongguo-tv-<版本>.apk`。正式签名使用本机 `keystore.properties` 和 `keystore/hongguo-tv.jks`，两者均不进入源码仓库。
+> 若本机内存紧张（可用 < 2GB），Gradle 的 R8 阶段可能因 JDK 17 C2 JIT 崩溃（`EXCEPTION_ACCESS_VIOLATION`），
+> 加上 `-Dorg.gradle.jvmargs="-Xmx1024m -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8"` 即可绕过。
 
-安装包、入口图标和 TV banner 使用 PNG。LEANBACK_LAUNCHER 与 LAUNCHER 保持独立 intent-filter；签名上下文由 Application 统一初始化，直接启动账号、历史或播放器也可使用。
+产物位于 `app/build/outputs/apk/release/hongguo-tv-<版本>.apk`。
 
-仓库包含 GitHub Actions 工作流，用于检查发布合同并构建隔离 QA 包。正式发布继续使用维护者保存的原签名密钥。
+## 与上游同步
 
-## 验证
-
-```powershell
-gradle :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
-python tools/verify-player-lifecycle.py --install --full
-python tools/verify-tv-experience.py --install
-python tools/verify-seasons.py --install
-python tools/verify-seasons.py --details
-python tools/verify-seasons.py --live
-python -m unittest discover -s tools -p test_publish.py
+```bash
+git remote add upstream https://github.com/dddmiku/hongguo-tv.git   # 若尚未添加
+git fetch upstream
+git merge upstream/main
 ```
 
-`.qa` 使用独立应用 ID 和数据，不操作已安装正式版的账号。验证入口覆盖 SQLite 历史分页、搜索、账号隔离、进度冲突、过期确认、删除隐藏、遥控器焦点、真实内容读取、解码播放、暂停与精确续播。
+上游更新后若有新的 API 24+ 调用（或 `minSdk` 再次变动），按 [COMPAT-ANDROID6.md](COMPAT-ANDROID6.md) 里列出的规则逐个替换即可。
 
-季测试分为受控播放器集成、真实详情与真实解码续季三个入口，运行前会自动将媒体音量设为零。真实解码测试要求独立 `.qa` 未登录，并核对旧季进度归属。测试报告写入 `_work/`；具体实现与边界见 `docs/architecture.md` 与 `docs/verification.md`。
+## 许可
 
-## 发布
-
-从构建验收记录取得正式包路径、SHA-256 和构建时的 40 位 Git 提交号，填入 `$apk`、`$sha256`、`$commit`，先在干净源码树执行离线预检：
-
-```powershell
-python tools/publish.py --check --apk $apk --sha256 $sha256 --source-commit $commit
-```
-
-预检会核对提交号、APK 摘要、包名、版本、调试标志和原签名证书。安装包内 `assets/device.json` 必须是未注册标记；两套 ARM 架构都检查设备初始化和 JNI 所需本地库，64 位额外检查 `libc++_shared.so`。预检不读取发布凭据，也不访问 GitHub。
-
-完成设备验收并推送对应源码后，使用相同参数去掉 `--check` 发布。发布器先创建草稿，核对资产大小和 SHA-256 后再公开；已公开版本不替换资产，需要修复时递增版本号。
+继承上游仓库的许可与声明。
