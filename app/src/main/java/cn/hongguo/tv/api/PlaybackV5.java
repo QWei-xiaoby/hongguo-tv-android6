@@ -330,9 +330,11 @@ final class PlaybackV5 {
         if (helios == null || helios.length < 36
                 || medusa == null || medusa.length < 100)
             throw new SigningException("VERIFY");
-        if (result.headers.keySet().stream().anyMatch(key -> key == null
-                || !containsIgnoreCase(SIGNED_HEADERS, key)))
-            throw new SigningException("VERIFY");
+        // API 23 没有 java.util.stream（API 24+），用循环等价实现
+        for (String key : result.headers.keySet()) {
+            if (key == null || !containsIgnoreCase(SIGNED_HEADERS, key))
+                throw new SigningException("VERIFY");
+        }
 
         Map<String, String> headers = new LinkedHashMap<>(baseHeaders);
         headers.putAll(canonical);

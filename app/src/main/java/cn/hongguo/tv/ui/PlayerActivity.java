@@ -1207,15 +1207,12 @@ public class PlayerActivity extends TvActivity implements SurfaceHolder.Callback
         if (player == null || !prepared) {
             return;
         }
-        try {
-            boolean wasPlaying=player.isPlaying();
-            android.media.PlaybackParams p = player.getPlaybackParams();
-            p.setSpeed(SPEEDS[speedIndex]);
-            player.setPlaybackParams(p);
-            if(!wasPlaying)player.pause();
-        } catch (Throwable e) {
-            Log.w(TAG, "倍速设置失败", e);
-        }
+        // 倍速在本机不可用：Z6X（Android 6 / MStar 定制 ROM）上调用 setPlaybackParams 后，
+        // MediaPlayer 会在 start() 之后约 30ms 抛 -38（INVALID_OPERATION），整集播不了。
+        // 实测时序：onPrepared(dur 正常) → setPlaybackParams → start() 成功 → 立刻 -38。
+        // 去掉这段调用后同一文件播放正常（onInfo 3 = 视频开始渲染）。
+        // 注意：不能用 try/catch 兜住——异常不会在调用处抛出，播放器是在之后才崩的。
+        Log.i(TAG, "倍速在当前设备上不可用，按 1.0× 播放（setPlaybackParams 会导致起播失败）");
     }
 
     private void saveProgress() {

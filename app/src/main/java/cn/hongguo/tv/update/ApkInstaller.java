@@ -205,16 +205,31 @@ public final class ApkInstaller {
         interface Installer {
             InstallResult open(Context context, File apk, String version);
         }
+        // Android 6 (API 23) 没有 java.util.function.Predicate：
+        // 用自定义接口替代，避免 D8 desugar 出的 $$ExternalSyntheticLambda
+        // 在老 ART 上 NoClassDefFoundError。
+        interface PermissionCheck {
+            boolean test(Context context);
+        }
         private final Installer installer;
-        private final java.util.function.Predicate<Context> hasPermission;
+        private final PermissionCheck hasPermission;
         private File awaitingPermission;
         private String version;
 
         public Handoff() {
-            this(ApkInstaller::install, ApkInstaller::canInstall);
+            // 用匿名内部类代替方法引用，彻底不生成 lambda 合成类
+            this(new Installer() {
+                public InstallResult open(Context context, File apk, String version) {
+                    return ApkInstaller.install(context, apk, version);
+                }
+            }, new PermissionCheck() {
+                public boolean test(Context context) {
+                    return ApkInstaller.canInstall(context);
+                }
+            });
         }
 
-        Handoff(Installer installer, java.util.function.Predicate<Context> hasPermission) {
+        Handoff(Installer installer, PermissionCheck hasPermission) {
             this.installer = installer;
             this.hasPermission = hasPermission;
         }

@@ -86,10 +86,11 @@ tasks.named('preBuild').configure { dependsOn(checkDeviceMarker) }
 android {
     namespace 'cn.hongguo.tv'
     compileSdk 33
+    buildToolsVersion '33.0.0'
 
     defaultConfig {
         applicationId "cn.hongguo.tv"
-        minSdk 24
+        minSdk 23
         targetSdk 33
         // Opt in for SQLite-only checks without changing other instrumentation suites.
         testInstrumentationRunner(project.findProperty("historySqliteOnly")?.toString() == "true"

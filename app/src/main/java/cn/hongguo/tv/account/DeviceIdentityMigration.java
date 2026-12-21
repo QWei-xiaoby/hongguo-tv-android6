@@ -278,7 +278,15 @@ public final class DeviceIdentityMigration {
             staging = new File(primary.getPath() + ".new");
             backupStaging = new File(primary.getPath() + ".bak.new");
             lockFile = new File(primary.getPath() + ".lck");
-            mutex = MUTEXES.computeIfAbsent(primary.getPath(), key -> new ReentrantLock());
+            // API 23 的 ConcurrentHashMap 没有 computeIfAbsent（API 24+），用 putIfAbsent 等价实现
+            ReentrantLock existing = MUTEXES.get(primary.getPath());
+            if (existing != null) {
+                mutex = existing;
+            } else {
+                ReentrantLock created = new ReentrantLock();
+                ReentrantLock raced = MUTEXES.putIfAbsent(primary.getPath(), created);
+                mutex = raced != null ? raced : created;
+            }
         }
 
         @Override public Lease lock() throws IOException {

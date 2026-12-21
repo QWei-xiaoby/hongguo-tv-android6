@@ -299,13 +299,17 @@ public final class Api {
         Map<String, String> q = new LinkedHashMap<>(base);
         if (extra != null) q.putAll(extra);
         if (needsManifestVersion(path) && q.get("manifest_version_code") == null) {
+            // API 23 无 Map.getOrDefault（API 24+），用 get + 三元等价实现
+            String mv = q.get("version_code");
             q.put("manifest_version_code",
-                    q.getOrDefault("version_code",
-                            cn.hongguo.tv.account.DeviceRegistration.versionCode()));
+                    mv != null ? mv : cn.hongguo.tv.account.DeviceRegistration.versionCode());
         }
-        return q.keySet().stream()
-                .map(key -> key + "=" + q.get(key))
-                .collect(java.util.stream.Collectors.joining("&"));
+        StringBuilder sb = new StringBuilder();
+        for (String key : q.keySet()) {
+            if (sb.length() > 0) sb.append('&');
+            sb.append(key).append('=').append(q.get(key));
+        }
+        return sb.toString();
     }
 
     private String url(String path, Map<String, String> extra) throws IOException {
@@ -324,9 +328,10 @@ public final class Api {
             // （与桌面端 1.5.8 同一上游契约变更，A/B 已证实该值不被比对，
             // 只要求非空）。覆盖 /novel/player/ 与 /reading/bookapi/video_tab/
             // 两条真实取流路由，其他接口保持原契约。
+            // API 23 无 Map.getOrDefault（API 24+），用 get + 三元等价实现
+            String mv = q.get("version_code");
             q.put("manifest_version_code",
-                    q.getOrDefault("version_code",
-                            cn.hongguo.tv.account.DeviceRegistration.versionCode()));
+                    mv != null ? mv : cn.hongguo.tv.account.DeviceRegistration.versionCode());
         }
         q.put("_rticket", String.valueOf(clock.nowMillis()));
         StringBuilder sb = new StringBuilder(HOST).append(path).append('?');
@@ -2333,7 +2338,7 @@ public final class Api {
             }
         }
         pairs.add("codec_type=1");
-        String endpoint = uri.getScheme() + "://" + uri.getRawAuthority() + uri.getRawPath() + "?" + String.join("&", pairs);
+        String endpoint = uri.getScheme() + "://" + uri.getRawAuthority() + uri.getRawPath() + "?" + android.text.TextUtils.join("&", pairs);
         String[] identity = requestCommittedIdentity();
         Reply response = transport.get(endpoint, headers(false), signerFor(identity));
         if (!response.ok()) return null;

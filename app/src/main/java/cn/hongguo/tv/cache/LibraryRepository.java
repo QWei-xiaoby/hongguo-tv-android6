@@ -22,6 +22,10 @@ import cn.hongguo.tv.api.Api;
 
 /** Local-first viewing, complete cloud paging and serialized two-store uploads. */
 public final class LibraryRepository {
+    // Android 6 (API 23) 无 java.util.function.Consumer，自定义等价接口供 lambda 适配
+    public interface ResultConsumer<T> {
+        void accept(T value);
+    }
     private static LibraryRepository instance;
     public static synchronized LibraryRepository get(Context context) {
         if(instance==null)instance=new LibraryRepository(context.getApplicationContext());
@@ -45,9 +49,15 @@ public final class LibraryRepository {
         context=ctx;store=HistoryStore.get(ctx);account=new AccountApi(ctx);api=new Api(ctx);
         try {
             ConnectivityManager cm=(ConnectivityManager)ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
-            if(cm!=null)cm.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback(){
-                @Override public void onAvailable(Network network){ui.post(retry);}
-            });
+            if(cm!=null){
+                // API 23 没有 registerDefaultNetworkCallback（API 24+），
+                // 用 API 21 的 registerNetworkCallback + NetworkRequest 等价实现。
+                android.net.NetworkRequest request=new android.net.NetworkRequest.Builder()
+                        .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET).build();
+                cm.registerNetworkCallback(request,new ConnectivityManager.NetworkCallback(){
+                    @Override public void onAvailable(Network network){ui.post(retry);}
+                });
+            }
         }catch(RuntimeException ignored){ }
     }
     public String owner(){return Account.load(context).libraryKey();}
@@ -73,7 +83,7 @@ public final class LibraryRepository {
         Account snapshot=Account.load(context);
         if(!snapshot.loggedIn()){error="";changed();return;}
         if(pulling.get()){if(force)again.set(true);return;}
-        synchronized(lastPull){if(!force&&System.currentTimeMillis()-lastPull.getOrDefault(snapshot.libraryKey(),0L)<60000)return;}
+        synchronized(lastPull){Long last=lastPull.get(snapshot.libraryKey());if(!force&&System.currentTimeMillis()-(last!=null?last:0L)<60000)return;}
         if(!pulling.compareAndSet(false,true))return;
         error="";changed();
         worker.execute(()->{
@@ -134,7 +144,7 @@ public final class LibraryRepository {
 
     public void refreshFavorites(){sync(true);}
 
-    public void loadFavorite(Api.Series series,java.util.function.Consumer<cn.hongguo.tv.account.FavoriteSync.Result> done){
+    public void loadFavorite(Api.Series series,ResultConsumer<cn.hongguo.tv.account.FavoriteSync.Result> done){
         Account snapshot=Account.load(context);
         if(!snapshot.loggedIn()){ui.post(()->done.accept(new cn.hongguo.tv.account.FavoriteSync.Result(true,false,"")));return;}
         worker.execute(()->{
@@ -145,7 +155,7 @@ public final class LibraryRepository {
         });
     }
 
-    public void favorite(Api.Series series,boolean enabled,java.util.function.Consumer<cn.hongguo.tv.account.FavoriteSync.Result> done){
+    public void favorite(Api.Series series,boolean enabled,ResultConsumer<cn.hongguo.tv.account.FavoriteSync.Result> done){
         Account snapshot=Account.load(context);
         worker.execute(()->{
             cn.hongguo.tv.account.FavoriteSync sync=new cn.hongguo.tv.account.FavoriteSync(new cn.hongguo.tv.account.FavoriteSync.Transport(){

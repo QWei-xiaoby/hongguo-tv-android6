@@ -34,7 +34,7 @@ public final class CatalogRepository {
             try(FileOutputStream out=new FileOutputStream(part)){out.write(data.toString().getBytes("UTF-8"));out.getFD().sync();}
             if(!part.renameTo(dst))part.delete();
             File[] files=directory.listFiles((d,name)->name.endsWith(".json"));
-            if(files!=null&&files.length>30){java.util.Arrays.sort(files,java.util.Comparator.comparingLong(File::lastModified));for(int i=0;i<files.length-30;i++)files[i].delete();}
+            if(files!=null&&files.length>30){java.util.Arrays.sort(files,new java.util.Comparator<File>(){public int compare(File a,File b){long x=a.lastModified(),y=b.lastModified();return x<y?-1:(x>y?1:0);}});for(int i=0;i<files.length-30;i++)files[i].delete();}
         }catch(Exception ignored){part.delete();}
     }
 }

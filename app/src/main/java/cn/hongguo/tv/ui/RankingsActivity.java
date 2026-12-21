@@ -20,6 +20,10 @@ import java.util.concurrent.Executors;
 
 /** Official rankings, with separate category and board controls for the remote. */
 public class RankingsActivity extends TvActivity {
+    // Android 6 (API 23) 没有 java.util.function.Consumer（API 24+），用自定义等价接口
+    interface FilterConsumer<T> {
+        void accept(T value);
+    }
     private static final int RANK_LIMIT = 99;
     private final ExecutorService loader = Executors.newFixedThreadPool(2);
     private final List<List<View>> focusRows = new ArrayList<>();
@@ -227,7 +231,7 @@ public class RankingsActivity extends TvActivity {
     }
 
     private void chooseFilter(String title, List<Api.RankGroup> groups, String current,
-                              java.util.function.Consumer<FilterChoice> next) {
+                              FilterConsumer<FilterChoice> next) {
         final List<FilterChoice> choices = new ArrayList<>();
         choices.add(new FilterChoice("", "全部"));
         for (Api.RankGroup group : groups) {
